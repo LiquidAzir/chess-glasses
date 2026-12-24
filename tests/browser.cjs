@@ -31,6 +31,12 @@ async function aiDone(page){await page.waitForFunction(()=>{const s=JSON.parse(r
  await band.keyboard.press('Enter');
  check('physical trace: second non-repeat Enter at 456ms is ignored',(await state(band)).screen==='difficulty');
  check('one press plus focused click stays at difficulty',(await state(band)).screen==='difficulty');
+ await band.evaluate(()=>{
+   window.dispatchEvent(new Event('blur'));
+   window.dispatchEvent(new Event('focus'));
+   document.activeElement.click();
+ });
+ check('setup cannot advance on a second activation after refocus',(await state(band)).screen==='difficulty');
  await band.keyboard.press('ArrowDown');
  await pinch();
  await pinch();

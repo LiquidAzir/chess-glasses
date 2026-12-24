@@ -8,40 +8,24 @@ import { engine } from './engine.js';
 
 // Keep one non-pointer activation across a Display screen change. Handle
 // both key/click echoes and a second complete press with repeat=false.
-;(function filterDisplaySelect() {
+const displayHost = isDisplayHost();
+function isDisplayHost() {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
   const ua = navigator.userAgent;
   const square = (window.innerWidth === 600 && window.innerHeight === 600) ||
     (window.screen?.width === 600 && window.screen?.height === 600);
   const display = /Greatwhite|MRBD|Ray.?Ban Display/i.test(ua) ||
     (square && !/Windows NT|Macintosh|X11|CrOS/i.test(ua));
-  // Short on-screen diagnostic for setup only. No storage or network traffic.
-  const badge = document.querySelector('.menu-eyebrow span');
-  if (badge) badge.textContent = 'CHESS · R3' + (display ? '' : ' / WEB');
-  let trace = '', traceAt = -Infinity, hideTrace;
-  function showSelect(e, now, duplicate) {
-    if (document.querySelector('#game:not(.hidden)')) return;
-    const kind = e.type === 'click' ? 'C' + e.detail : e.key === ' ' ? 'S' : 'E';
-    const gap = Math.round(now - traceAt);
-    trace = (gap < 850 ? trace + '  +' + gap + ' ' : '') + kind + (duplicate ? '×' : '');
-    traceAt = now;
-    let note = document.getElementById('pinch-feedback');
-    if (!note) {
-      note = document.createElement('div');
-      note.id = 'pinch-feedback';
-      note.style.cssText = 'position:fixed;bottom:10px;left:50%;transform:translateX(-50%);z-index:100;pointer-events:none;white-space:nowrap;font:bold 18px monospace;color:#fcdb95;background:#08161c;padding:3px 10px;border-radius:5px';
-      document.body.appendChild(note);
-    }
-    note.textContent = 'R3  ' + trace.slice(-32);
-    clearTimeout(hideTrace);
-    hideTrace = setTimeout(() => note.remove(), 6000);
-  }
-  if (!display) return;
+  return display;
+}
+
+;(function filterDisplaySelect() {
+  if (!displayHost) return;
 
   // Use an anchored interval: rejected events never extend it. A separate
   // directional gesture or physical pointer starts a new action immediately.
   // A single physical pinch produced two fresh Enter presses 456 ms apart.
-  // Restrict the longer interval to keyboard selects on this device.
+  // Restrict the longer interval to echoes of keyboard selects on this device.
   const enterPairMs = 650;
   const clickPairMs = 380;
   let last = null;
@@ -52,7 +36,7 @@ import { engine } from './engine.js';
     if ((key && e.key !== 'Enter' && e.key !== ' ') ||
         e.altKey || e.ctrlKey || e.metaKey || e.isComposing ||
         e.target?.isContentEditable || e.target?.matches?.('input, textarea, select')) {
-      reset();
+      if (key && /^(Arrow|Escape|Backspace|Tab|GoBack|BrowserBack)/.test(e.key)) reset();
       return;
     }
     // The synchronous .click() inside the key handler IS the requested action.
@@ -63,13 +47,15 @@ import { engine } from './engine.js';
     if (!key && pointer && e.detail > 0) { reset(); return; }
     pointer = false;
     // Let a native button's default click complete an unhandled Enter.
-    if (!key && last?.event.type === 'keydown' && !last.event.defaultPrevented && !last.handled) reset();
+    if (!key && last?.event.type === 'keydown' && !last.event.defaultPrevented && !last.handled) {
+      last.handled = true;
+      return;
+    }
     const now = performance.now();
     const elapsed = last ? now - last.start : Infinity;
-    const keyPair = key && last?.event.type === 'keydown';
+    const keyPair = last?.event.type === 'keydown';
     const duplicate = e.repeat || elapsed < (keyPair ? enterPairMs : clickPairMs) ||
       (!key && last?.released != null && now - last.released < 260);
-    showSelect(e, now, duplicate);
     if (duplicate) {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -80,7 +66,7 @@ import { engine } from './engine.js';
   window.addEventListener('keydown', select, true);
   window.addEventListener('click', select, true);
   window.addEventListener('keyup', e => {
-    if (last?.event.key === e.key && last.released === null) last.released = performance.now();
+    if (last?.event.type === 'keydown' && last.event.key === e.key && last.released === null) last.released = performance.now();
   }, true);
   window.addEventListener('pointerdown', e => {
     pointer = !!e.pointerType && (e.clientX !== 0 || e.clientY !== 0);
@@ -172,6 +158,10 @@ function collectDom() {
   overDetailEl  = document.getElementById('over-detail');
 }
 
+// The display may synthesize a second activation after a focus or app
+// lifecycle change. Protect the new choice even if input tracking reset.
+let setupReadyAt = 0;
+
 // ==================== NAVIGATION ====================
 function navigateTo(id, { addToHistory = true } = {}) {
   if (id !== 'game') invalidateAi();
@@ -186,6 +176,7 @@ function navigateTo(id, { addToHistory = true } = {}) {
   state.currentScreen = id;
   onEnter(id);
   focusFirst(screens[id]);
+  setupReadyAt = displayHost && (id === 'difficulty' || id === 'side') ? performance.now() + 650 : 0;
   armBackNavigation();
 }
 function navigateBack() {
@@ -215,6 +206,7 @@ function focusFirst(container) {
 }
 
 function moveFocusInList(direction) {
+  setupReadyAt = 0;
   // Used inside menus / option lists. Game screen handles its own keys.
   const container =
     !document.getElementById('confirm-resign').classList.contains('hidden') ? document.getElementById('confirm-resign') :
@@ -238,6 +230,9 @@ function moveFocusInList(direction) {
 
 // ==================== ACTION HANDLER ====================
 function handleAction(action, el) {
+  if (el?.closest('.hidden')) return;
+  if (setupReadyAt && performance.now() < setupReadyAt &&
+      (action.startsWith('diff-') || action.startsWith('side-'))) return;
   switch (action) {
     case 'back':       navigateBack(); break;
 
@@ -798,13 +793,18 @@ function setupEvents() {
         e.preventDefault(); break;
       case 'Enter':
       case ' ':
+        // Consume the key before moving focus. Dispatch the action directly
+        // so keyboard activation never needs a second DOM click.
         if (inGame && !inModal) {
-          if (document.activeElement?.matches('[data-action="open-pause"]')) document.activeElement.click();
+          e.preventDefault();
+          if (document.activeElement?.matches('[data-action="open-pause"]')) openPause();
           else activateCursor();
+        } else if (document.activeElement?.classList.contains('focusable')) {
           e.preventDefault();
-        } else if (document.activeElement && document.activeElement.classList.contains('focusable')) {
-          document.activeElement.click();
-          e.preventDefault();
+          const button = document.activeElement;
+          if (button.disabled) break;
+          if (button.dataset.action) handleAction(button.dataset.action, button);
+          else if (button.dataset.promote) pickPromotion(button.dataset.promote);
         }
         break;
       case 'Escape':
