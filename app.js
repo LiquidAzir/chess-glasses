@@ -17,13 +17,13 @@ import { engine } from './engine.js';
     (square && !/Windows NT|Macintosh|X11|CrOS/i.test(ua));
   // Short on-screen diagnostic for setup only. No storage or network traffic.
   const badge = document.querySelector('.menu-eyebrow span');
-  if (badge) badge.textContent = 'CHESS · R2' + (display ? '' : ' / WEB');
+  if (badge) badge.textContent = 'CHESS · R3' + (display ? '' : ' / WEB');
   let trace = '', traceAt = -Infinity, hideTrace;
   function showSelect(e, now, duplicate) {
     if (document.querySelector('#game:not(.hidden)')) return;
     const kind = e.type === 'click' ? 'C' + e.detail : e.key === ' ' ? 'S' : 'E';
     const gap = Math.round(now - traceAt);
-    trace = (gap < 700 ? trace + '  +' + gap + ' ' : '') + kind + (duplicate ? '×' : '');
+    trace = (gap < 850 ? trace + '  +' + gap + ' ' : '') + kind + (duplicate ? '×' : '');
     traceAt = now;
     let note = document.getElementById('pinch-feedback');
     if (!note) {
@@ -32,7 +32,7 @@ import { engine } from './engine.js';
       note.style.cssText = 'position:fixed;bottom:10px;left:50%;transform:translateX(-50%);z-index:100;pointer-events:none;white-space:nowrap;font:bold 18px monospace;color:#fcdb95;background:#08161c;padding:3px 10px;border-radius:5px';
       document.body.appendChild(note);
     }
-    note.textContent = 'R2  ' + trace.slice(-32);
+    note.textContent = 'R3  ' + trace.slice(-32);
     clearTimeout(hideTrace);
     hideTrace = setTimeout(() => note.remove(), 6000);
   }
@@ -40,7 +40,10 @@ import { engine } from './engine.js';
 
   // Use an anchored interval: rejected events never extend it. A separate
   // directional gesture or physical pointer starts a new action immediately.
-  const burstMs = 380;
+  // A single physical pinch produced two fresh Enter presses 456 ms apart.
+  // Restrict the longer interval to keyboard selects on this device.
+  const enterPairMs = 650;
+  const clickPairMs = 380;
   let last = null;
   let pointer = false;
   function reset() { last = null; pointer = false; }
@@ -63,7 +66,8 @@ import { engine } from './engine.js';
     if (!key && last?.event.type === 'keydown' && !last.event.defaultPrevented && !last.handled) reset();
     const now = performance.now();
     const elapsed = last ? now - last.start : Infinity;
-    const duplicate = e.repeat || elapsed < burstMs ||
+    const keyPair = key && last?.event.type === 'keydown';
+    const duplicate = e.repeat || elapsed < (keyPair ? enterPairMs : clickPairMs) ||
       (!key && last?.released != null && now - last.released < 260);
     showSelect(e, now, duplicate);
     if (duplicate) {
