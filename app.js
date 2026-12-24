@@ -6,6 +6,55 @@ import { pieceSvg, paintBoard, artReady, repaintArt } from './art.js';
 import { sfx } from './sounds.js';
 import { engine } from './engine.js';
 
+// A Display pinch can arrive as Enter and a separate focused click, even
+// after focus has moved to the next screen. Keep the first action immediate.
+;(function filterDisplaySelect() {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
+  const ua = navigator.userAgent;
+  if (!/Greatwhite|MRBD/i.test(ua) &&
+      !(/Android/i.test(ua) && window.innerWidth === 600 && window.innerHeight === 600)) return;
+
+  // Only merge closely paired non-pointer selects on the glasses. A swipe,
+  // real pointer, or leaving the app starts a fresh interaction.
+  const echoMs = 260;
+  const burstMs = 140;
+  let last = null;
+  function reset() { last = null; }
+  function select(e) {
+    const key = e.type === 'keydown';
+    if ((key && e.key !== 'Enter') || (!key && e.detail !== 0) ||
+        e.altKey || e.ctrlKey || e.metaKey || e.isComposing ||
+        e.target?.isContentEditable || e.target?.matches?.('input, textarea, select')) {
+      reset();
+      return;
+    }
+    // A synchronous .click() inside the key handler IS the requested action.
+    if (!key && last?.event.eventPhase) {
+      last.handled = true;
+      return;
+    }
+    // Preserve the browser's native click if the app left Enter to the browser.
+    if (!key && last?.event.type === 'keydown' && !last.event.defaultPrevented && !last.handled) reset();
+    const now = e.timeStamp;
+    const paired = last && last.event.type !== e.type;
+    const elapsed = last ? now - (paired ? last.end : last.event.timeStamp) : Infinity;
+    if (e.repeat || (elapsed >= 0 && elapsed < (paired ? echoMs : burstMs))) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    last = { event: e, end: now, handled: false };
+  }
+  window.addEventListener('keydown', select, true);
+  window.addEventListener('click', select, true);
+  window.addEventListener('keyup', e => {
+    if (e.key === 'Enter' && last?.event.type === 'keydown') last.end = e.timeStamp;
+  }, true);
+  window.addEventListener('pointerdown', reset, true);
+  window.addEventListener('blur', reset);
+  document.addEventListener('visibilitychange', reset);
+})();
+
 // ==================== CONFIG ====================
 const CONFIG = {
   storageKey: 'mrbd_chess_v1',
