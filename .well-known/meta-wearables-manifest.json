@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "name": "Chess",
+  "description": "Play chess against the computer.",
+  "appearance": {
+    "theme_color": "#243E68",
+    "icon": {
+      "src": "../display-icon.png",
+      "type": "monochrome"
+    }
+  }
+}
