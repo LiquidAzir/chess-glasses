@@ -1,317 +1,47 @@
-// app.js — main controller for the MRBD chess app.
-// ES module: loaded with <script type="module"> so we can import chess.js.
-
+import { displayHost } from './display.js';
 import { Chess } from './chess-rules.js';
-import { pieceSvg, paintBoard, artReady, repaintArt } from './art.js';
+import { pieceSvg, paintBoard, prepare, repaintArt, boards, sets } from './art.js';
 import { sfx } from './sounds.js';
-import { engine } from './engine.js';
+import {
+  Game,
+  asMove,
+  uci,
+  decode,
+  LEVELS,
+  SETTINGS,
+  STOCKFISH_LEVELS,
+  MAIA_LEVELS,
+  isMaia,
+  newClock,
+  formatClock,
+  TIME_CONTROLS,
+} from './compass/game.js';
+import { Engine } from './compass/stockfish.js';
+import { Maia } from './compass/maia.js';
+import { gamePgn } from './compass/pgn.js';
+import { openingName, shortOpening } from './compass/openings.js';
+import { scoreLabel, centipawns, severity } from './compass/review.js';
+import { decodeSettings } from './compass/settings.js';
+import { PUZZLE_THEMES, DIFFICULTIES, DIFFICULTY_LABELS, puzzlePool, setLabel } from './compass/puzzles.js';
+import { dailyStreak, dateKey } from './compass/progress.js';
+import { FAMOUS_GAMES, knightMoves, puzzleMoves } from './compass/academy.js';
+import { Trainer } from './trainer.js';
+import { reviewGame } from './review-game.js';
 
-// Keep one non-pointer activation across a Display screen change. Handle
-// both key/click echoes and a second complete press with repeat=false.
-const displayHost = isDisplayHost();
-function isDisplayHost() {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
-  const ua = navigator.userAgent;
-  const square = (window.innerWidth === 600 && window.innerHeight === 600) ||
-    (window.screen?.width === 600 && window.screen?.height === 600);
-  const display = /Greatwhite|MRBD|Ray.?Ban Display/i.test(ua) ||
-    (square && !/Windows NT|Macintosh|X11|CrOS/i.test(ua));
-  return display;
-}
-
-;(function filterDisplaySelect() {
-  if (!displayHost) return;
-
-  // Use an anchored interval: rejected events never extend it. A separate
-  // directional gesture or physical pointer starts a new action immediately.
-  // A single physical pinch produced two fresh Enter presses 456 ms apart.
-  // Restrict the longer interval to echoes of keyboard selects on this device.
-  const enterPairMs = 650;
-  const clickPairMs = 380;
-  let last = null;
-  let pointer = false;
-  function reset() { last = null; pointer = false; }
-  function select(e) {
-    const key = e.type === 'keydown';
-    if ((key && e.key !== 'Enter' && e.key !== ' ') ||
-        e.altKey || e.ctrlKey || e.metaKey || e.isComposing ||
-        e.target?.isContentEditable || e.target?.matches?.('input, textarea, select')) {
-      if (key && /^(Arrow|Escape|Backspace|Tab|GoBack|BrowserBack)/.test(e.key)) reset();
-      return;
-    }
-    // The synchronous .click() inside the key handler IS the requested action.
-    if (!key && last?.event.eventPhase) {
-      last.handled = true;
-      return;
-    }
-    if (!key && pointer && e.detail > 0) { reset(); return; }
-    pointer = false;
-    // Let a native button's default click complete an unhandled Enter.
-    if (!key && last?.event.type === 'keydown' && !last.event.defaultPrevented && !last.handled) {
-      last.handled = true;
-      return;
-    }
-    const now = performance.now();
-    const elapsed = last ? now - last.start : Infinity;
-    const keyPair = last?.event.type === 'keydown';
-    const duplicate = e.repeat || elapsed < (keyPair ? enterPairMs : clickPairMs) ||
-      (!key && last?.released != null && now - last.released < 260);
-    if (duplicate) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      return;
-    }
-    last = { event: e, start: now, released: null, handled: false };
-  }
-  window.addEventListener('keydown', select, true);
-  window.addEventListener('click', select, true);
-  window.addEventListener('keyup', e => {
-    if (last?.event.type === 'keydown' && last.event.key === e.key && last.released === null) last.released = performance.now();
-  }, true);
-  window.addEventListener('pointerdown', e => {
-    pointer = !!e.pointerType && (e.clientX !== 0 || e.clientY !== 0);
-  }, true);
-  window.addEventListener('blur', reset);
-  document.addEventListener('visibilitychange', reset);
-})();
-
-// ==================== CONFIG ====================
-const CONFIG = {
-  storageKey: 'mrbd_chess_v1',
-  // Per-difficulty engine settings + estimated ELO rating shown in the UI.
-  //   depth        — main-search depth (iterative deepening up to here)
-  //   timeMs       — soft time budget; deeper search aborts cleanly on overshoot
-  //   qs           — quiescence search at leaves (extends captures-only; huge
-  //                  tactical strength gain — enabled for the top tiers)
-  //   blunderProb  — chance of picking a random legal move instead of the best.
-  //                  Used to model lower-rated play believably.
-  //   elo          — rough estimated rating shown to the user. Approximate;
-  //                  real strength varies with position type and opponent.
-  // Each tier maps to a Stockfish UCI configuration:
-  //   skill        — "Skill Level" UCI option, 0 (weakest) … 20 (full)
-  //   timeMs       — movetime budget per move; even 50ms produces strong play
-  //                  at higher skills, but more time = stronger and more
-  //                  realistic / human-like
-  //   blunderProb  — chance of playing a uniform-random legal move instead
-  //                  of asking Stockfish. Pulls the low tiers below SF's
-  //                  natural floor (~1100 at Skill 0) so Beginner actually
-  //                  feels like a beginner.
-  difficulty: {
-    beginner:     { skill: 0,  timeMs: 50,   blunderProb: 0.45, elo: 600  },
-    casual:       { skill: 2,  timeMs: 100,  blunderProb: 0.12, elo: 1000 },
-    intermediate: { skill: 6,  timeMs: 300,  blunderProb: 0,    elo: 1400 },
-    advanced:     { skill: 12, timeMs: 1000, blunderProb: 0,    elo: 1800 },
-    expert:       { skill: 20, timeMs: 3500, blunderProb: 0,    elo: 2200 },
-  },
-  // Map deprecated tier names from older saves → current tiers so anyone who
-  // had a game saved on the old 3-tier system can keep playing it.
-  difficultyAliases: {
-    easy:   'beginner',
-    medium: 'intermediate',
-    hard:   'advanced',
-  },
-  // Small artificial floor on AI move time so the UI always reads
-  // "thinking..." rather than instant-move at depth 1.
-  minThinkMs: 350,
-};
-
-// Resolve a difficulty key (current or aliased) to a valid current key.
-function resolveDifficulty(key) {
-  if (CONFIG.difficulty[key]) return key;
-  if (CONFIG.difficultyAliases[key]) return CONFIG.difficultyAliases[key];
-  return 'intermediate'; // sane default
-}
-
-// ==================== STATE ====================
+const $ = (id) => document.getElementById(id);
+const boardEl = $('board'),
+  statusEl = $('status-text');
 const state = {
-  currentScreen: 'menu',
-  history: [],
-  game: null,           // chess.js instance (active game) or null
-  human: 'w',           // 'w' = human plays white, 'b' = human plays black
-  difficulty: 'intermediate',
-  cursor: { f: 4, r: 6 }, // file 0..7, rank 0..7 (rank 0 = top of HTML grid = rank 8)
-  selected: null,        // { f, r, square: 'e2', moves: [] }
-  lastMove: null,        // { from, to }
+  game: null,
+  human: 'w',
+  selected: null,
+  cursor: { f: 4, r: 6 },
+  lastMove: null,
   thinking: false,
-  pendingPromotion: null,// { from, to } awaiting piece pick
-  reqId: 0,
 };
-
-// ==================== DOM REFS ====================
-const screens = {};
-let boardEl, turnDotEl, turnTextEl, turnPillEl,
-    lastMoveEl, statusEl, pauseEl, promoteEl, continueBtn,
-    overResultEl, overDetailEl;
-
-function collectDom() {
-  document.querySelectorAll('.screen').forEach(s => { screens[s.id] = s; });
-  boardEl       = document.getElementById('board');
-  turnDotEl     = document.getElementById('turn-dot');
-  turnTextEl    = document.getElementById('turn-text');
-  turnPillEl    = document.getElementById('turn-pill');
-  lastMoveEl    = document.getElementById('last-move');
-  statusEl      = document.getElementById('status-text');
-  pauseEl       = document.getElementById('pause');
-  promoteEl     = document.getElementById('promote');
-  continueBtn   = document.getElementById('continue-btn');
-  overResultEl  = document.getElementById('over-result');
-  overDetailEl  = document.getElementById('over-detail');
+function isFlipped() {
+  return (state.human === 'b') !== (prefs.position === 'top');
 }
-
-// The display may synthesize a second activation after a focus or app
-// lifecycle change. Protect the new choice even if input tracking reset.
-let setupReadyAt = 0;
-
-// ==================== NAVIGATION ====================
-function navigateTo(id, { addToHistory = true } = {}) {
-  if (id !== 'game') invalidateAi();
-  pauseEl.classList.add('hidden');
-  promoteEl.classList.add('hidden');
-  state.pendingPromotion = null;
-  document.getElementById('confirm-resign').classList.add('hidden');
-  setBoardInert(false);
-  if (addToHistory && state.currentScreen) state.history.push(state.currentScreen);
-  Object.values(screens).forEach(s => s.classList.add('hidden'));
-  screens[id].classList.remove('hidden');
-  state.currentScreen = id;
-  onEnter(id);
-  focusFirst(screens[id]);
-  setupReadyAt = displayHost && (id === 'difficulty' || id === 'side') ? performance.now() + 650 : 0;
-  armBackNavigation();
-}
-function navigateBack() {
-  if (state.history.length === 0) return;
-  navigateTo(state.history.pop(), { addToHistory: false });
-}
-
-function onEnter(id) {
-  if (id === 'menu') {
-    continueBtn.hidden = !state.game;
-  }
-  if (id === 'game') {
-    renderBoard();
-    updateStatus();
-    // Focus the board so arrow keys go to cursor handler.
-    setTimeout(() => boardEl.focus(), 0);
-    // If it's the AI's turn (e.g. you picked Red and just started), kick it.
-    maybeAiMove();
-  }
-}
-
-// ==================== FOCUS ====================
-function focusFirst(container) {
-  const choices = Array.from(container.querySelectorAll('.focusable:not([hidden]):not([disabled])')).filter(el => el.getClientRects().length);
-  const el = choices.find(el => el.dataset.action !== 'back') || choices[0];
-  if (el) el.focus();
-}
-
-function moveFocusInList(direction) {
-  setupReadyAt = 0;
-  // Used inside menus / option lists. Game screen handles its own keys.
-  const container =
-    !document.getElementById('confirm-resign').classList.contains('hidden') ? document.getElementById('confirm-resign') :
-    state.currentScreen === 'game' && !pauseEl.classList.contains('hidden') ? pauseEl :
-    state.currentScreen === 'game' && !promoteEl.classList.contains('hidden') ? promoteEl :
-    screens[state.currentScreen];
-  const list = Array.from(
-    container.querySelectorAll('.focusable:not([hidden]):not([disabled])')
-  ).filter(el => el.getClientRects().length);
-  if (list.length === 0) return;
-  const idx = list.indexOf(document.activeElement);
-  let next;
-  if (idx === -1) { list[0].focus(); return; }
-  if (direction === 'up' || direction === 'left') {
-    next = idx > 0 ? idx - 1 : list.length - 1;
-  } else {
-    next = idx < list.length - 1 ? idx + 1 : 0;
-  }
-  list[next].focus();
-}
-
-// ==================== ACTION HANDLER ====================
-function handleAction(action, el) {
-  if (el?.closest('.hidden')) return;
-  if (setupReadyAt && performance.now() < setupReadyAt &&
-      (action.startsWith('diff-') || action.startsWith('side-'))) return;
-  switch (action) {
-    case 'back':       navigateBack(); break;
-
-    case 'play':       navigateTo('difficulty'); break;
-    case 'continue':   if (state.game) { state.history = []; navigateTo('game', { addToHistory: false }); } break;
-    case 'how':        navigateTo('how'); break;
-
-    case 'diff-beginner':     state.difficulty = 'beginner';     navigateTo('side'); break;
-    case 'diff-casual':       state.difficulty = 'casual';       navigateTo('side'); break;
-    case 'diff-intermediate': state.difficulty = 'intermediate'; navigateTo('side'); break;
-    case 'diff-advanced':     state.difficulty = 'advanced';     navigateTo('side'); break;
-    case 'diff-expert':       state.difficulty = 'expert';       navigateTo('side'); break;
-
-    case 'side-w': startNewGame('w'); break;
-    case 'side-b': startNewGame('b'); break;
-    case 'side-r': startNewGame(Math.random() < 0.5 ? 'w' : 'b'); break;
-
-    case 'open-pause':   openPause(); break;
-    case 'resume':       closePause(); break;
-    case 'undo':         undoLastFullMove(); closePause(); break;
-    case 'toggle-sound': sfx.setMuted(!sfx.isMuted()); refreshSoundToggle(); break;
-    case 'new-game':     navigateTo('difficulty'); break;
-    case 'resign':       { const dialog=document.getElementById('confirm-resign'); dialog.classList.remove('hidden'); focusFirst(dialog); break; }
-    case 'cancel-resign': document.getElementById('confirm-resign').classList.add('hidden'); focusFirst(pauseEl); break;
-    case 'confirm-resign': resign(); break;
-    case 'to-menu':      state.history = []; navigateTo('menu', { addToHistory: false }); break;
-
-    case 'rematch':    {
-      const wasHuman = state.human;
-      state.history = [];
-      startNewGame(wasHuman);
-      break;
-    }
-  }
-}
-
-// ==================== GAME CONTROL ====================
-function startNewGame(humanColor) {
-  invalidateAi();
-  state.game = new Chess();
-  state.human = humanColor;
-  state.lastMove = null;
-  state.selected = null;
-  state.cursor = humanColor === 'w' ? { f: 4, r: 6 } : { f: 4, r: 1 };
-  state.history = [];
-  // Tell Stockfish a fresh game is starting so its internal tables don't
-  // mix data from the previous position.
-  // Cancelling the old worker gives this game an isolated engine lifecycle.
-  saveData();
-  navigateTo('game', { addToHistory: false });
-}
-
-function resign() {
-  if (!state.game) return;
-  // Treat as a loss for the human.
-  sfx.play('lose');
-  showGameOver({
-    result: 'Resigned',
-    detail: state.human === 'w' ? 'Black wins' : 'White wins',
-  });
-}
-
-function showGameOver({ result, detail }) {
-  invalidateAi();
-  overResultEl.textContent = result;
-  overDetailEl.textContent = detail;
-  state.history = [];
-  navigateTo('over', { addToHistory: false });
-  // Clear saved game so "Continue" goes away next time.
-  state.game = null;
-  saveData();
-}
-
-// ==================== BOARD RENDERING ====================
-// Internal coords: f=0..7 (a..h), r=0..7 where r=0 is rank 8 (top of the grid as drawn).
-// We also support flipped view when the human plays Red so their pieces are at the bottom.
-
-function isFlipped() { return state.human === 'b'; }
-
 function squareName(f, r) {
   // r=0 → '8', r=7 → '1'
   return String.fromCharCode(97 + f) + (8 - r);
@@ -328,8 +58,11 @@ function renderBoard() {
   // Compute legal targets for the selected piece
   const targets = new Set();
   const captureTargets = new Set();
+  if (mode === 'training' && drill.kind === 'knight' && !drill.status) {
+    for (const to of knightMoves(drill.path.at(-1))) targets.add(to);
+  }
   if (state.selected) {
-    state.selected.moves.forEach(m => {
+    state.selected.moves.forEach((m) => {
       targets.add(m.to);
       if (m.captured || m.flags.includes('e')) captureTargets.add(m.to);
     });
@@ -343,7 +76,10 @@ function renderBoard() {
     for (let r = 0; r < 8; r++) {
       for (let f = 0; f < 8; f++) {
         const c = board[r][f];
-        if (c && c.type === 'k' && c.color === turn) { checkSq = squareName(f, r); break; }
+        if (c && c.type === 'k' && c.color === turn) {
+          checkSq = squareName(f, r);
+          break;
+        }
       }
     }
   }
@@ -360,22 +96,31 @@ function renderBoard() {
       const classes = ['sq', light ? 'light' : 'dark'];
       if (state.lastMove && (state.lastMove.from === sq || state.lastMove.to === sq)) classes.push('last');
       if (state.selected && state.selected.square === sq) classes.push('selected');
-      if (state.cursor.f === f && state.cursor.r === r) classes.push('cursor');
+      if (sq === target) classes.push('target');
+      if (showCursor && state.cursor.f === f && state.cursor.r === r) classes.push('cursor');
       if (checkSq === sq) classes.push('check');
 
       let inner = '';
       if (targets.has(sq)) {
         inner += captureTargets.has(sq) ? '<span class="dot capture"></span>' : '<span class="dot"></span>';
       }
-      const label = cell ? `${cell.color === 'w' ? 'White' : 'Black'} ${PIECE_NAMES[cell.type]}, ${sq}` : `${sq}, empty`;
-      html.push(`<div id="square-${sq}" role="gridcell" aria-label="${label}${targets.has(sq) ? ', legal move' : ''}${checkSq === sq ? ', in check' : ''}" aria-selected="${state.selected?.square === sq}" class="${classes.join(' ')}" data-sq="${sq}" data-f="${f}" data-r="${r}">${inner}</div>`);
+      const label = cell
+        ? `${cell.color === 'w' ? 'White' : 'Black'} ${PIECE_NAMES[cell.type]}, ${sq}`
+        : `${sq}, empty`;
+      html.push(
+        `<div id="square-${sq}" role="gridcell" aria-label="${label}${targets.has(sq) ? ', legal move' : ''}${checkSq === sq ? ', in check' : ''}" aria-selected="${state.selected?.square === sq}" class="${classes.join(' ')}" data-sq="${sq}" data-f="${f}" data-r="${r}">${inner}</div>`,
+      );
     }
   }
   document.getElementById('board-squares').innerHTML = html.join('');
   boardEl.setAttribute('aria-activedescendant', 'square-' + squareName(state.cursor.f, state.cursor.r));
-  paintBoard(document.getElementById('board-art'), state.game, isFlipped());
+  paintBoard(document.getElementById('board-art'), state.game, isFlipped(), {
+    ...prefs,
+    markers: prefs.markers && drill?.kind !== 'coordinates',
+  });
 
-  renderCaptured();
+  if (mode === 'play') renderCaptured();
+  else $('captured-white').textContent = $('captured-black').textContent = '';
 }
 
 // ==================== CAPTURED PIECES ====================
@@ -388,7 +133,7 @@ function renderCaptured() {
   if (!state.game) return;
   const lostByWhite = []; // white pieces that have been captured
   const lostByBlack = []; // black pieces that have been captured
-  const hist = state.game.history({ verbose: true });
+  const hist = match.history();
   for (const m of hist) {
     if (!m.captured) continue;
     // The captured piece is the color OPPOSITE the moving side.
@@ -403,471 +148,1601 @@ function renderCaptured() {
   const blackEl = document.getElementById('captured-black');
   // Tile color is the OPPOSITE of the piece color, mirroring how pieces sit
   // on contrasting squares on the board. White on dark tile, black on light.
-  if (whiteEl) whiteEl.innerHTML = lostByWhite.map(t => `<span class="captured-piece tile-dark">${pieceSvg(t, 'w')}</span>`).join('');
-  if (blackEl) blackEl.innerHTML = lostByBlack.map(t => `<span class="captured-piece tile-light">${pieceSvg(t, 'b')}</span>`).join('');
+  if (whiteEl)
+    whiteEl.innerHTML = lostByWhite
+      .map((t) => `<span class="captured-piece tile-dark">${pieceSvg(t, 'w', prefs.set)}</span>`)
+      .join('');
+  if (blackEl)
+    blackEl.innerHTML = lostByBlack
+      .map((t) => `<span class="captured-piece tile-light">${pieceSvg(t, 'b', prefs.set)}</span>`)
+      .join('');
 }
 
-// ==================== STATUS LINE ====================
-function updateStatus() {
-  if (!state.game) return;
-  const turn = state.game.turn();
-  turnPillEl.classList.toggle('black', turn === 'b');
-  turnPillEl.classList.toggle('thinking', state.thinking);
-
-  if (state.thinking) {
-    turnTextEl.textContent = 'Computer thinking…';
-  } else if (turn === state.human) {
-    turnTextEl.textContent = 'Your move';
-  } else {
-    turnTextEl.textContent = (turn === 'w' ? 'White' : 'Black') + ' to move';
-  }
-
-  lastMoveEl.textContent = state.lastMove
-    ? `Last · ${state.lastMove.san}`
-    : (state.human === 'w' ? 'You play ivory' : 'You play blue steel');
-  document.getElementById('game-level').textContent = state.difficulty.toUpperCase();
-
-  statusEl.classList.remove('alert', 'win');
-  if (state.game.inCheck() && !state.game.isCheckmate()) {
-    statusEl.textContent = turn === state.human ? 'Check — protect your king' : 'Computer is in check';
-    statusEl.classList.add('alert');
-  } else {
-    const square = squareName(state.cursor.f, state.cursor.r), piece = state.game.get(square);
-    statusEl.textContent = state.selected ? `${state.selected.square} selected · choose a marker` : piece ? `${square} · ${PIECE_NAMES[piece.type]}` : `${square} · empty`;
-  }
-}
-
-// ==================== INPUT: cursor / selection ====================
-function moveCursor(df, dr) {
-  const menu = document.querySelector('[data-action="open-pause"]');
-  if (document.activeElement === menu) { if (dr >= 0 || df) boardEl.focus(); return; }
-  const displayRow = isFlipped() ? 7-state.cursor.r : state.cursor.r;
-  if (displayRow === 0 && dr === -1) { menu.focus(); return; }
-  // Cursor moves in display orientation, but we store world coords.
-  let { f, r } = state.cursor;
-  if (isFlipped()) { df = -df; dr = -dr; }
-  f = Math.max(0, Math.min(7, f + df));
-  r = Math.max(0, Math.min(7, r + dr));
-  state.cursor = { f, r };
-  renderBoard();
-  updateStatus();
-}
-
-function activateCursor() {
-  if (!state.game || state.thinking) return;
-  if (state.game.turn() !== state.human) return;
-
-  const sq = squareName(state.cursor.f, state.cursor.r);
-
-  if (state.selected) {
-    // Tapping the selected square again deselects.
-    if (state.selected.square === sq) {
-      state.selected = null;
-      renderBoard();
-      updateStatus();
-      return;
-    }
-    // Try to play a move from selected → cursor.
-    const moves = state.selected.moves.filter(m => m.to === sq);
-    if (moves.length === 0) {
-      // Picked another of our own pieces? Re-select it.
-      const board = state.game.board();
-      const piece = board[state.cursor.r][state.cursor.f];
-      if (piece && piece.color === state.human) {
-        selectAt(sq);
-      } else {
-        statusEl.textContent = 'Choose a marked square, or Back to cancel';
-      }
-      return;
-    }
-    if (moves.length > 1) {
-      // Promotion — multiple moves with different `promotion` values.
-      state.pendingPromotion = { from: state.selected.square, to: sq };
-      openPromote();
-      return;
-    }
-    playMove({ from: moves[0].from, to: moves[0].to, promotion: moves[0].promotion });
-    return;
-  }
-
-  // No selection — try to select piece on the cursor square.
-  const board = state.game.board();
-  const piece = board[state.cursor.r][state.cursor.f];
-  if (piece && piece.color === state.human) selectAt(sq);
-}
-
-function selectAt(sq) {
-  const moves = state.game.moves({ square: sq, verbose: true });
-  if (moves.length === 0) return;
-  const { f, r } = parseSquare(sq);
-  state.selected = { square: sq, f, r, moves };
-  renderBoard();
-  updateStatus();
-}
-
-function playMove({ from, to, promotion }) {
-  const move = state.game.move({ from, to, promotion });
-  if (!move) return;
-  state.selected = null;
-  state.lastMove = { from: move.from, to: move.to, san: move.san };
-  // Snap cursor onto the destination — feels natural.
-  const dest = parseSquare(move.to);
-  state.cursor = dest;
-  renderBoard();
-  updateStatus();
-  saveData();
-
-  playMoveSound(move);
-  if (checkGameOver()) return;
-  // Hand off to AI.
-  setTimeout(maybeAiMove, 50);
-}
-
-// Pick the right sound for a freshly-played move. Checkmate handled by the
-// game-over sound, not here — caller checks isCheckmate() after the move.
 function playMoveSound(move) {
   if (state.game.isCheckmate()) return; // win/lose sound covers it
-  if (state.game.inCheck())       { sfx.play('check');     return; }
-  if (move.flags.includes('p'))   { sfx.play('promotion'); return; }  // promotion flag
-  if (move.flags.includes('k') ||
-      move.flags.includes('q'))   { sfx.play('castle');    return; }  // king/queen-side castle
-  if (move.captured ||
-      move.flags.includes('e'))   { sfx.play('capture');   return; }  // capture or e.p.
+  if (state.game.inCheck()) {
+    sfx.play('check');
+    return;
+  }
+  if (move.flags.includes('p')) {
+    sfx.play('promotion');
+    return;
+  } // promotion flag
+  if (move.flags.includes('k') || move.flags.includes('q')) {
+    sfx.play('castle');
+    return;
+  } // king/queen-side castle
+  if (move.captured || move.flags.includes('e')) {
+    sfx.play('capture');
+    return;
+  } // capture or e.p.
   sfx.play('move');
 }
 
-// ==================== AI ====================
-// Stockfish lives behind the `engine` module — see engine.js. We tag every
-// request with an id so a late-arriving response from a previous game (e.g.
-// after New Game) doesn't clobber the current board.
-function maybeAiMove() {
-  if (!state.game || state.currentScreen !== 'game' || state.thinking || !pauseEl.classList.contains('hidden') || !promoteEl.classList.contains('hidden')) return;
-  if (state.game.isGameOver()) { checkGameOver(); return; }
-  if (state.game.turn() === state.human) return;
-
-  state.thinking = true;
-  updateStatus();
-  const id = ++state.reqId;
-  state._pendingAi = { id, startedAt: Date.now() };
-
-  const cfg = CONFIG.difficulty[resolveDifficulty(state.difficulty)];
-  const fen = state.game.fen();
-  const game = state.game;
-
-  engine.bestMove({
-    fen,
-    skill: cfg.skill,
-    timeMs: cfg.timeMs,
-    blunderProb: cfg.blunderProb,
-  }).then((m) => {
-    // Stale response from a prior game / cancelled request — drop it.
-    if (!state._pendingAi || state._pendingAi.id !== id) return;
-
-    const elapsed = Date.now() - state._pendingAi.startedAt;
-    const wait = Math.max(0, CONFIG.minThinkMs - elapsed);
-    setTimeout(() => {
-      if (!state._pendingAi || state._pendingAi.id !== id || state.game !== game || game.fen() !== fen) return;
-      state._pendingAi = null;
-      state.thinking = false;
-      if (!m) {
-        updateStatus();
-        checkGameOver();
-        return;
-      }
-      const move = state.game.move({ from: m.from, to: m.to, promotion: m.promotion });
-      if (move) {
-        state.lastMove = { from: move.from, to: move.to, san: move.san };
-        playMoveSound(move);
-      }
-      renderBoard();
-      updateStatus();
-      saveData();
-      checkGameOver();
-    }, wait);
-  }).catch((err) => {
-    if (!state._pendingAi || state._pendingAi.id !== id || state.game !== game) return;
-    state._pendingAi = null;
-    state.thinking = false;
-    // A Worker/WASM failure must not strand the player on the computer's turn.
-    const fallback = game.moves({ verbose: true })[0];
-    if (fallback) {
-      const move = game.move(fallback);
-      state.lastMove = { from: move.from, to: move.to, san: move.san };
-      renderBoard(); saveData(); checkGameOver();
-    }
-    updateStatus();
-  });
+// The active match and last completed match are independent of all practice boards.
+const SAVE = 'mrbd_chess_v1',
+  PREF = 'mrbd_chess_settings',
+  TRAIN = 'mrbd_chess_training',
+  LAST = 'mrbd_chess_result';
+const read = (key) => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+const parse = (key) => {
+  try {
+    return JSON.parse(read(key));
+  } catch {
+    return null;
+  }
+};
+function store(key, data) {
+  try {
+    localStorage.setItem(key, JSON.stringify(data));
+  } catch {
+    message('Storage full · this change may not be saved');
+  }
 }
-
-function invalidateAi() {
-  state.reqId++;
-  state._pendingAi = null;
+const rawPrefs = parse(PREF);
+const prefs = decodeSettings(read(PREF));
+prefs.board = Object.hasOwn(boards, rawPrefs?.board) ? rawPrefs.board : 'club';
+prefs.set = Object.hasOwn(sets, rawPrefs?.set) ? rawPrefs.set : 'carved';
+if (!rawPrefs) prefs.markers = true;
+const savePrefs = () => store(PREF, prefs);
+const trainer = new Trainer(parse(TRAIN), (value) => store(TRAIN, value));
+let match = restore(),
+  finished = decode(read(LAST))?.game;
+function restore() {
+  const decoded = decode(read(SAVE));
+  if (decoded) return decoded.game;
+  const old = parse(SAVE);
+  if (!old || old.schema || !(old.fen || old.pgn)) return null;
+  try {
+    const chess = new Chess();
+    if (old.pgn) chess.loadPgn(old.pgn);
+    else chess.load(old.fen);
+    const alias =
+      { easy: 'beginner', medium: 'intermediate', hard: 'advanced' }[old.difficulty] || old.difficulty;
+    const history = chess.history({ verbose: true });
+    const game = new Game(
+      old.human === 'b' ? 'b' : 'w',
+      LEVELS.includes(alias) ? alias : 'intermediate',
+      history[0]?.before || chess.fen(),
+    );
+    game.chess = chess;
+    return game;
+  } catch {
+    return null;
+  }
+}
+let mode = 'play',
+  drill = null,
+  study = null,
+  review = null,
+  target = null,
+  showCursor = true,
+  autoTimer = 0,
+  lastTick = null,
+  clockTimer = 0,
+  epoch = 0,
+  hint = null,
+  evaluation = '',
+  promotion = null,
+  noticeTimer = 0;
+const RESUME = 'mrbd_chess_resume';
+let route = 'menu',
+  stack = [],
+  pending = {},
+  backArmed = false,
+  guardUntil = 0,
+  engineProblem = '';
+const engine = new Engine(),
+  maia = new Maia();
+let analyst;
+function save() {
+  if (!match) return;
+  const data = match.save(route === 'game' && mode === 'play', null, mode === 'play' ? cursor() : null);
+  data.human = match.side;
+  data.difficulty = match.level;
+  data.fen = match.chess.fen();
+  store(SAVE, data);
+}
+const cursor = () => squareName(state.cursor.f, state.cursor.r);
+const safe = (s) =>
+  String(s ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+const label = (level) => SETTINGS[level].label;
+const check = (b) => (b ? 'On' : 'Off');
+const isPlay = () => route === 'game' && mode === 'play' && !document.hidden && !!match;
+function message(text) {
+  clearTimeout(noticeTimer);
+  $('notice').textContent = text;
+  $('notice').hidden = false;
+  noticeTimer = setTimeout(() => ($('notice').hidden = true), 2400);
+}
+function stopAuto() {
+  clearTimeout(autoTimer);
+  autoTimer = 0;
+}
+function halt() {
+  stopAuto();
+  epoch++;
+  if (engine.searching) engine.cancel();
+  if (maia.searching) maia.cancel();
+  if (analyst?.searching) analyst.cancel();
+  if (hint === 'Thinking…') hint = null;
+  clearInterval(clockTimer);
+  lastTick = null;
   state.thinking = false;
-  engine.cancel();
 }
-
-// ==================== GAME OVER CHECK ====================
-function checkGameOver() {
-  if (!state.game || !state.game.isGameOver()) return false;
-  let result = 'Game Over';
-  let detail = '';
-  let sound = 'draw';
-  if (state.game.isCheckmate()) {
-    result = 'Checkmate';
-    // If it's now <other side>'s turn, that side has been mated → opposite wins.
-    const loser = state.game.turn();
-    if (loser === state.human) { detail = 'You lose'; sound = 'lose'; }
-    else                       { detail = 'You win!'; sound = 'win';  }
-  } else if (state.game.isStalemate()) {
-    result = 'Stalemate'; detail = 'Draw';
-  } else if (state.game.isThreefoldRepetition()) {
-    result = 'Draw'; detail = 'Threefold repetition';
-  } else if (state.game.isInsufficientMaterial()) {
-    result = 'Draw'; detail = 'Insufficient material';
-  } else if (state.game.isDraw()) {
-    result = 'Draw'; detail = '50-move rule';
-  }
-  // Play game-end sound shortly after so the move sound has space first.
-  setTimeout(() => sfx.play(sound), 200);
-  showGameOver({ result, detail });
-  return true;
-}
-
-// ==================== PAUSE / PROMOTION MODALS ====================
-function openPause() {
-  if (!state.game || !promoteEl.classList.contains('hidden')) return;
-  invalidateAi();
-  refreshSoundToggle();
-  const undo = pauseEl.querySelector('[data-action="undo"]');
-  undo.disabled = !state.game.history({ verbose: true }).some(move => move.color === state.human);
-  pauseEl.classList.remove('hidden');
-  setBoardInert(true);
-  setTimeout(() => focusFirst(pauseEl), 0);
-}
-function closePause() { pauseEl.classList.add('hidden'); setBoardInert(false); boardEl.focus(); maybeAiMove(); }
-
-function setBoardInert(value) {
-  if (!boardEl) return;
-  document.querySelector('.board-wrap').inert = value;
-  document.querySelector('.game-top').inert = value;
-  document.querySelector('.game-bottom').inert = value;
-}
-
-function refreshSoundToggle() {
-  const btn = document.getElementById('sound-toggle');
-  if (btn) btn.textContent = 'Sound: ' + (sfx.isMuted() ? 'Off' : 'On');
-}
-
-function openPromote() {
-  promoteEl.classList.remove('hidden');
-  setBoardInert(true);
-  setTimeout(() => {
-    // Inject piece SVGs into the promotion buttons.
-    promoteEl.querySelectorAll('[data-piece]').forEach(span => {
-      span.innerHTML = pieceSvg(span.dataset.piece, state.human);
-    });
-    focusFirst(promoteEl);
-  }, 0);
-}
-function closePromote() {
-  promoteEl.classList.add('hidden');
-  state.pendingPromotion = null;
-  setBoardInert(false);
-  boardEl.focus();
-}
-function pickPromotion(piece) {
-  const p = state.pendingPromotion;
-  closePromote();
-  if (!p) return;
-  playMove({ from: p.from, to: p.to, promotion: piece });
-}
-
-// ==================== UNDO ====================
-function undoLastFullMove() {
-  if (!state.game) return;
-  invalidateAi();
-  if (!state.game.history({ verbose: true }).some(move => move.color === state.human)) return;
-  // Undo AI move (if last) and human move so it's the human's turn again.
-  state.game.undo();
-  if (state.game.turn() !== state.human) state.game.undo();
-  // Refresh last-move highlight from new history tail
-  const hist = state.game.history({ verbose: true });
-  state.lastMove = hist.length
-    ? { from: hist[hist.length-1].from, to: hist[hist.length-1].to, san: hist[hist.length-1].san }
-    : null;
-  state.selected = null;
-  renderBoard();
-  updateStatus();
-  saveData();
-}
-
-// ==================== SAVE / RESTORE ====================
-function saveData() {
-  try {
-    const payload = state.game ? {
-      fen: state.game.fen(),
-      pgn: state.game.pgn(),
-      human: state.human,
-      difficulty: state.difficulty,
-      lastMove: state.lastMove,
-    } : null;
-    localStorage.setItem(CONFIG.storageKey, JSON.stringify(payload));
-  } catch (e) { /* ignore */ }
-}
-function loadData() {
-  try {
-    const raw = localStorage.getItem(CONFIG.storageKey);
-    if (!raw) return;
-    const p = JSON.parse(raw);
-    if (!p) return;
-    if (typeof p !== 'object' || (!p.pgn && !p.fen)) return;
-    const game = new Chess();
-    if (p.pgn) game.loadPgn(p.pgn);
-    else if (p.fen) game.load(p.fen);
-    state.game = game;
-    state.human = (p.human === 'w' || p.human === 'b') ? p.human : 'w';
-    // Migrate old 3-tier saves AND validate against current config.
-    state.difficulty = resolveDifficulty(p.difficulty);
-    const moves = game.history({ verbose: true });
-    const last = moves.at(-1);
-    state.lastMove = last ? { from: last.from, to: last.to, san: last.san } : null;
-    state.cursor = state.human === 'w' ? { f: 4, r: 6 } : { f: 4, r: 1 };
-  } catch (e) {
-    state.game = null;
-  }
-}
-
-// ==================== EVENTS ====================
-function setupEvents() {
-  // Click → action
-  document.addEventListener('click', (e) => {
-    const a = e.target.closest('[data-action]');
-    if (a && !a.disabled) { handleAction(a.dataset.action, a); return; }
-    const p = e.target.closest('[data-promote]');
-    if (p) { pickPromotion(p.dataset.promote); return; }
-    // Click on a board square also moves the cursor (helps desktop testing).
-    const sq = e.target.closest('.sq');
-    if (sq && state.currentScreen === 'game' && pauseEl.classList.contains('hidden') && promoteEl.classList.contains('hidden')) {
-      boardEl.focus();
-      state.cursor = { f: parseInt(sq.dataset.f, 10), r: parseInt(sq.dataset.r, 10) };
-      renderBoard();
-      activateCursor();
-      updateStatus();
-    } else if (e.target === boardEl && state.currentScreen === 'game' && pauseEl.classList.contains('hidden') && promoteEl.classList.contains('hidden')) {
-      // Meta pinch can synthesize click on the focused board, without coordinates.
-      activateCursor();
-    }
+function readyArt() {
+  prepare(prefs.set).then(() => {
+    repaintArt();
+    if (state.game) renderBoard();
   });
+}
+function armBack() {
+  if (route === 'menu' || backArmed) return;
+  try {
+    history.pushState({ chess: true }, '', location.href);
+    backArmed = true;
+  } catch {}
+}
+function focus(el) {
+  if (!el) return;
+  el.focus({ preventScroll: true });
+  el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+function choice(id, title, sub = '', end = '', extra = '') {
+  return `<button class="choice focusable" data-action="${id}" ${extra}><span><strong>${safe(title)}</strong>${sub ? `<small>${safe(sub)}</small>` : ''}</span>${end ? `<span class="detail">${end}</span>` : ''}</button>`;
+}
+const arrow = '<i aria-hidden="true">›</i>';
+const piece = (type, side) => pieceSvg(type, side, prefs.set);
+function panel(title, content, note = '', kind = '') {
+  const container =
+    route === 'menu' ? $('menu') : route === 'over' ? $('over') : modal() ? $('pause') : $('options');
+  container.classList.remove('hidden');
+  container.dataset.page = route;
+  container.innerHTML = `<section class="panel ${kind}">${
+    route === 'menu'
+      ? ''
+      : `<header>
+    <button class="return focusable" data-action="back" aria-label="Back">←</button>
+    <div><h2>${safe(title)}</h2>${note ? `<p>${safe(note)}</p>` : ''}</div></header>`
+  }
+    <div class="choices">${content}</div></section>`;
+  return container;
+}
+function homeView() {
+  const hero = `<div class="crest"><div class="crest-art">${piece('n', 'b')}${piece('k', 'w')}${piece('p', 'w')}</div>
+    <div class="topline">TABLETOP &nbsp; / &nbsp; 01</div><h1>Chess<span>.</span></h1><p>${match ? `Playing ${match.side === 'w' ? 'White' : 'Black'} · ${label(match.level)}` : 'Stockfish 18 &nbsp; / &nbsp; Maia-3'}</p></div>`;
+  return panel(
+    '',
+    hero +
+      `<div class="home-buttons">` +
+      (match
+        ? choice(
+            'continue',
+            'Continue game',
+            match.clock
+              ? `Blitz · ${formatClock(match.clock[match.side])} left`
+              : `${Math.ceil(match.history().length / 2)} moves`,
+            arrow,
+            'id="continue-btn"',
+          )
+        : '') +
+      choice('play', 'New game', 'Play the computer', arrow) +
+      choice(
+        'puzzles',
+        'Puzzles',
+        `${trainer.progress.puzzles} rating · ${trainer.progress.streak} streak`,
+        arrow,
+      ) +
+      choice('blitz', 'Bullet Blitz', '1, 3 or 5 minutes', arrow) +
+      choice('academy', 'Academy', 'Drills & PGN study', arrow) +
+      choice('display', 'Display options', 'Boards & pieces', arrow) +
+      (finished ? choice('results', 'Last game', 'Review & export', arrow) : '') +
+      (!match && !finished
+        ? choice(
+            'set-daily',
+            'Daily puzzle',
+            trainer.progress.daily.attempted === dateKey()
+              ? 'Replay today’s challenge'
+              : 'One new position every day',
+            arrow,
+          )
+        : '') +
+      choice('how', 'Controls & help', 'Pinch, swipe or tap', arrow) +
+      `</div>`,
+    '',
+    'home',
+  );
+}
+function difficultyView() {
+  const maiaMode = pending.family === 'maia';
+  const levels = maiaMode ? MAIA_LEVELS : STOCKFISH_LEVELS;
+  const row = (family, title) =>
+    choice('family-' + family, title, '', '', `aria-pressed="${family === pending.family}"`);
+  return panel(
+    'Choose your challenge',
+    `<div class="tabs">${row('stockfish', 'Stockfish 18')}${row('maia', 'Maia-3')}</div>` +
+      `<div class="level-list">${levels
+        .map((key, i) =>
+          choice(
+            'diff-' + key,
+            label(key),
+            maiaMode ? '' : SETTINGS[key].detail,
+            key === prefs.level ? '✓' : maiaMode ? '' : String(i + 1).padStart(2, '0'),
+          ),
+        )
+        .join('')}</div>`,
+    maiaMode ? 'Human-like play · choose a rating' : 'Choose an engine and a level',
+    'levels',
+  );
+}
+function puzzleMenu() {
+  const p = trainer.progress;
+  const saved = trainer.saved.puzzles;
+  const resume = trainer.canResume('puzzles')
+    ? choice(
+        'resume-puzzle',
+        'Resume ' + (saved.kind === 'daily' ? 'daily puzzle' : setLabel(saved.kind)),
+        `#${saved.id}`,
+        arrow,
+      )
+    : '';
+  return panel(
+    'Puzzles',
+    resume +
+      choice('set-mix', 'Puzzle Mix', 'All 2,817 positions', arrow) +
+      choice('set-survival', 'Survival', 'Three lives · best run ' + p.survival, arrow) +
+      choice(
+        'set-daily',
+        'Daily Puzzle',
+        `${p.daily.attempted === dateKey() ? 'Replay · ' : ''}${dailyStreak(p)} day streak`,
+        arrow,
+      ) +
+      choice('themes', 'Puzzle themes', '27 ways to practise', arrow) +
+      choice('offset', 'Difficulty', '', DIFFICULTY_LABELS[prefs.puzzleDifficulty]) +
+      choice('toggle-auto', 'Auto Next', 'After a solve', check(prefs.autoNext)) +
+      (match ? choice('continue', 'Back to your game', '', arrow) : '') +
+      choice('to-menu', 'Main menu'),
+    `Rating ${p.puzzles}  ·  Streak ${p.streak}  ·  Best ${p.best}`,
+  );
+}
+function academyView() {
+  const p = trainer.progress;
+  return panel(
+    'Academy',
+    (trainer.canResume('academy') ? choice('resume-drill', 'Resume drill', '', arrow) : '') +
+      choice('set-coordinates', 'Coordinates', 'Find the named square', arrow) +
+      choice('set-tactics', 'Tactics', 'One or two moves', `Level ${p.rating.tactics}`) +
+      choice('set-mate', 'Checkmate', 'Find a forced mate', `Level ${p.rating.mate}`) +
+      choice('set-knight', 'Knight Path', 'Reach the target in the fewest jumps', arrow) +
+      choice('studies', 'PGN Study', 'Replay four classic games', arrow) +
+      (match ? choice('continue', 'Back to your game', '', arrow) : '') +
+      choice('to-menu', 'Main menu'),
+    `Streak ${p.streak}  ·  Best ${p.best}`,
+  );
+}
+function swatch(b) {
+  const [, a, , d] = boards[b];
+  return `<span class="swatch" style="--a:${a};--d:${d}"></span>`;
+}
+function displayView() {
+  return panel(
+    'Display options',
+    choice('boards', 'Board', boards[prefs.board][0], swatch(prefs.board)) +
+      choice('sets', 'Pieces', sets[prefs.set], piece('n', 'w') + piece('q', 'b')) +
+      choice('markers', 'Coordinates', '', check(prefs.markers)) +
+      choice('position', 'Your pieces', '', prefs.position === 'bottom' ? 'Bottom' : 'Top') +
+      choice('evaluation', 'Evaluation', 'Full-strength Stockfish', check(prefs.evaluation)) +
+      choice('toggle-sound', 'Sound', '', check(!sfx.isMuted())) +
+      choice('back', 'Done'),
+  );
+}
+function pauseView() {
+  const resume = choice('resume', 'Resume', '', arrow);
+  const play = mode === 'play';
+  return panel(
+    play ? 'Game paused' : 'Practice paused',
+    resume +
+      (play
+        ? choice(
+            'hint',
+            'Hint',
+            '',
+            match.clock ? 'Timed' : 'Stockfish',
+            match.clock || !match.yourTurn ? 'disabled' : '',
+          ) +
+          choice(
+            'undo',
+            'Take back',
+            '',
+            match.clock ? 'Timed' : 'Undo turn',
+            match.clock || !match.history().some((m) => m.color === match.side) ? 'disabled' : '',
+          ) +
+          choice('switch-side', 'Play as', '', match.side === 'w' ? 'White' : 'Black') +
+          choice('mode', 'Mode', '', match.clock ? 'Bullet Blitz' : 'Play vs AI')
+        : '') +
+      (!play && drill && !drill.status ? choice('answer', 'Show answer', 'Counts as a miss') : '') +
+      choice('puzzles', 'Puzzles', '', arrow) +
+      choice('academy', 'Academy', '', arrow) +
+      (play
+        ? choice('log', 'View log', '', arrow) +
+          choice('difficulty', 'Difficulty', '', label(match.level)) +
+          choice('copy', 'Copy game (PGN)')
+        : '') +
+      choice('display', 'Display options', '', arrow) +
+      (play
+        ? choice('reset', 'Reset game') + choice('new-game', 'New game') + choice('resign', 'Resign')
+        : match
+          ? choice('continue', 'Back to your game')
+          : '') +
+      choice('to-menu', 'Exit to main menu'),
+    play ? 'Your position is saved' : 'Your game is saved',
+    'paused',
+  );
+}
 
-  // Keyboard / D-pad
-  document.addEventListener('keydown', (e) => {
-    const inGame = state.currentScreen === 'game';
-    const inModal = inGame && (!pauseEl.classList.contains('hidden') || !promoteEl.classList.contains('hidden'));
-    if (e.repeat && ['Enter', ' ', 'Escape', 'Backspace', 'GoBack', 'BrowserBack'].includes(e.key)) { e.preventDefault(); return; }
-    if (e.key.toLowerCase() === 'f') {
-      e.preventDefault();
-      if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
-      else document.getElementById('app').requestFullscreen?.().catch(() => {});
+function modal() {
+  return ['pause', 'resign', 'promotion', 'replace', 'failure'].includes(route);
+}
+let logPage = 0,
+  exported = '',
+  confirmNext;
+function drawPage() {
+  switch (route) {
+    case 'menu':
+      return homeView();
+    case 'pause':
+      return pauseView();
+    case 'puzzles':
+      return puzzleMenu();
+    case 'academy':
+      return academyView();
+    case 'themes':
+      return panel(
+        'Puzzle themes',
+        PUZZLE_THEMES.map((t) => choice('set-' + t.id, t.label, t.about, puzzlePool(t.id).length)).join(''),
+        'Choose a tactical idea',
+      );
+    case 'offset':
+      return panel(
+        'Puzzle difficulty',
+        DIFFICULTIES.map((d, i) =>
+          choice(
+            'offset-' + d,
+            DIFFICULTY_LABELS[d],
+            ['600 below', '300 below', 'At your rating', '300 above', '600 above'][i],
+            d === prefs.puzzleDifficulty ? '✓' : '',
+          ),
+        ).join(''),
+        'Applies to Puzzle Mix and themes',
+      );
+    case 'studies':
+      return panel(
+        'PGN Study',
+        FAMOUS_GAMES.map((s, i) => choice('study-' + i, s.name, s.white + ' vs ' + s.black, s.year)).join(''),
+        'Step through each move',
+      );
+    case 'display':
+      return displayView();
+    case 'boards':
+      return panel(
+        'Choose a board',
+        Object.keys(boards)
+          .map((b) => choice('board-' + b, boards[b][0], b === prefs.board ? 'Current board' : '', swatch(b)))
+          .join(''),
+      );
+    case 'sets':
+      return panel(
+        'Choose pieces',
+        Object.keys(sets)
+          .map((s) =>
+            choice(
+              'pieces-' + s,
+              sets[s],
+              s === prefs.set ? 'Current set' : '',
+              ['p', 'n', 'b', 'r', 'q', 'k'].map((t, i) => pieceSvg(t, i % 2 ? 'b' : 'w', s)).join(''),
+            ),
+          )
+          .join(''),
+        'Preview both sides',
+        'sets',
+      );
+    case 'mode':
+      return panel(
+        'Mode',
+        choice('play', 'Play vs AI') +
+          choice('blitz', 'Bullet Blitz') +
+          choice('academy', 'Academy') +
+          choice('puzzles', 'Puzzles'),
+      );
+    case 'blitz':
+      return panel(
+        'Bullet Blitz',
+        TIME_CONTROLS.map((t, i) =>
+          choice(
+            'time-' + i,
+            t.label,
+            `${t.initial / 60000} min · ${t.increment ? '5 sec added per move' : 'no increment'}`,
+            arrow,
+          ),
+        ).join(''),
+        'No hints or takebacks · menus pause the clock',
+      );
+    case 'difficulty':
+      return difficultyView();
+    case 'side':
+      return panel(
+        'Take your side',
+        choice('side-w', 'White', 'You move first', piece('k', 'w')) +
+          choice('side-b', 'Black', 'Computer moves first', piece('k', 'b')) +
+          choice('side-r', 'Random', 'Leave it to chance', piece('n', 'w')),
+        `${label(pending.level)}  ·  ${TIME_CONTROLS[pending.time]?.label || 'Untimed'}`,
+        'sides',
+      );
+    case 'resign':
+      return panel(
+        'Resign this game?',
+        choice('cancel-resign', 'Keep playing') + choice('confirm-resign', 'Yes, resign'),
+        'The game will end.',
+        'confirm',
+      );
+    case 'replace':
+      return panel(
+        'Start over?',
+        choice('back', 'Keep playing') + choice('confirm-new', 'Start a new game'),
+        'This will replace your current game.',
+        'confirm',
+      );
+    case 'failure':
+      return panel(
+        'Engine paused',
+        choice('retry', 'Retry engine') +
+          choice('difficulty', 'Change opponent') +
+          choice('to-menu', 'Main menu'),
+        engineProblem,
+        'confirm',
+      );
+    case 'promotion':
+      return panel(
+        'Promote pawn',
+        ['q', 'r', 'b', 'n']
+          .map((t) =>
+            choice(
+              'promote-' + t,
+              { q: 'Queen', r: 'Rook', b: 'Bishop', n: 'Knight' }[t],
+              '',
+              piece(t, state.human),
+              `data-promote="${t}"`,
+            ),
+          )
+          .join(''),
+        'Choose your piece',
+        'promotion',
+      );
+    case 'over': {
+      const g = finished,
+        mate = g.chess.isCheckmate();
+      const title = g.resigned
+        ? 'Resigned'
+        : g.flagged
+          ? 'Time out'
+          : mate
+            ? 'Checkmate'
+            : g.chess.isStalemate()
+              ? 'Stalemate'
+              : 'Draw';
+      const info = mate ? (g.chess.turn() === g.side ? 'You lose' : 'You win!') : g.result();
+      return panel(
+        'Game complete',
+        `<div class="result">${piece('k', g.side)}<div><h1 id="over-result">${title}</h1><p id="over-detail">${safe(info)}</p></div></div>` +
+          choice('rematch', 'New game', `Same side · ${label(g.level)}`, arrow) +
+          choice(
+            'review',
+            'Review game',
+            'Find turning points',
+            arrow,
+            g.history().some((m) => m.color === g.side) ? '' : 'disabled',
+          ) +
+          choice('log', 'View log') +
+          choice('copy', 'Copy game (PGN)') +
+          choice('to-menu', 'Main menu'),
+      );
+    }
+    case 'reviewing':
+      return panel(
+        'Game review',
+        '<div class="readout"><p id="review-step">Starting Stockfish…</p><progress id="review-meter"></progress></div>' +
+          choice('back', 'Cancel review'),
+        'Stockfish 18 · Full strength',
+      );
+    case 'report':
+      return panel(
+        'Game review',
+        `<p class="readout">${safe(review.report)}</p>` +
+          choice('back', 'Back to results') +
+          choice('review', 'Run again'),
+      );
+    case 'log':
+    case 'pgn': {
+      const game = recordGame(),
+        h = game.history();
+      const lines = [];
+      if (route === 'log') {
+        for (const m of h) {
+          if (m.color === 'w' || !lines.length) lines.push([m.before.split(' ')[5] + '.', '…', '']);
+          lines.at(-1)[m.color === 'w' ? 1 : 2] = m.san;
+        }
+      } else {
+        for (const row of exported.split('\n'))
+          lines.push(...(row.match(/.{1,35}(?:\s|$)|.{1,35}/g) || [' ']));
+      }
+      const limit = route === 'log' ? 8 : 9,
+        total = Math.max(1, Math.ceil(lines.length / limit));
+      logPage = Math.min(logPage, total - 1);
+      const text = lines
+        .slice(logPage * limit, logPage * limit + limit)
+        .map((r) =>
+          Array.isArray(r)
+            ? `<div class="pair">${r.map((t) => `<span>${safe(t)}</span>`).join('')}</div>`
+            : safe(r),
+        )
+        .join(route === 'log' ? '' : '\n');
+      return panel(
+        route === 'log' ? 'Move log' : 'Game PGN',
+        `<div class="readout ${route}">${text || 'No moves yet'}</div><div class="tabs">` +
+          choice('prev', 'Previous', '', '', !logPage ? 'disabled' : '') +
+          choice('next', 'Next', '', '', logPage >= total - 1 ? 'disabled' : '') +
+          '</div>' +
+          choice('copy', 'Copy game (PGN)'),
+        `Page ${logPage + 1} of ${total}`,
+      );
+    }
+    case 'how':
+      return panel(
+        'Controls & help',
+        `<div class="readout guide"><p><b>Move</b> Swipe or use arrows. Pinch once on your piece, then on a dot or capture ring. Touch works too.</p><p><b>Back</b> Cancel a selection, then open the menu. You can also move above the top row.</p><p><b>Training</b> Choose Puzzles or Academy. Use Menu for the answer. A miss breaks your streak.</p><p><b>Study & review</b> Pinch to advance. Use left and right to step through moves.</p><p><b>Desktop</b> Enter selects. Esc goes back. F toggles fullscreen.</p></div>` +
+          choice('back', 'Got it'),
+        offlineStatus,
+      );
+  }
+}
+
+function show(name, focusOn = '') {
+  if (route === 'game' && mode === 'play' && match) {
+    if (tick()) return;
+    save();
+  }
+  halt();
+  $('notice').hidden = true;
+  route = name;
+  for (const id of ['menu', 'options', 'over', 'pause', 'game']) {
+    $(id).classList.add('hidden');
+    if (id !== 'game') $(id).replaceChildren();
+  }
+  $('game').inert = modal();
+  if (route === 'game' || modal()) $('game').classList.remove('hidden');
+  if (route === 'game') {
+    refresh();
+    boardEl.focus({ preventScroll: true });
+    if (mode === 'play') startPlay();
+  } else {
+    const root = drawPage();
+    const buttons = [...root.querySelectorAll('button:enabled')];
+    focus(
+      buttons.find((b) => b.dataset.action === focusOn) ||
+        (route === 'difficulty' ? root.querySelector('.level-list button') : null) ||
+        buttons.find((b) => !b.classList.contains('return')) ||
+        buttons[0],
+    );
+  }
+  store(
+    RESUME,
+    route === 'game' ? (mode === 'training' ? trainer.slot : mode === 'play' ? 'play' : null) : null,
+  );
+  guardUntil =
+    displayHost && ['difficulty', 'side', 'replace', 'resign', 'promotion'].includes(route)
+      ? performance.now() + 650
+      : 0;
+  armBack();
+}
+function push(name, focusOn = '') {
+  stack.push({ name: route, focus: document.activeElement?.dataset.action });
+  show(name, focusOn);
+}
+function root(name) {
+  stack = [];
+  show(name);
+}
+function back() {
+  if (route === 'game') {
+    if (state.selected) {
+      clearSelection();
+      refresh();
+      boardEl.focus();
       return;
     }
-    if (e.key === 'Tab' && inModal) {
-      moveFocusInList(e.shiftKey ? 'up' : 'down'); e.preventDefault(); return;
+    if (mode === 'review') {
+      root('over');
+      return;
     }
-
-    switch (e.key) {
-      case 'ArrowUp':
-        if (inGame && !inModal) moveCursor(0, -1);
-        else moveFocusInList('up');
-        e.preventDefault(); break;
-      case 'ArrowDown':
-        if (inGame && !inModal) moveCursor(0, 1);
-        else moveFocusInList('down');
-        e.preventDefault(); break;
-      case 'ArrowLeft':
-        if (inGame && !inModal) moveCursor(-1, 0);
-        else moveFocusInList('left');
-        e.preventDefault(); break;
-      case 'ArrowRight':
-        if (inGame && !inModal) moveCursor(1, 0);
-        else moveFocusInList('right');
-        e.preventDefault(); break;
-      case 'Enter':
-      case ' ':
-        // Consume the key before moving focus. Dispatch the action directly
-        // so keyboard activation never needs a second DOM click.
-        if (inGame && !inModal) {
-          e.preventDefault();
-          if (document.activeElement?.matches('[data-action="open-pause"]')) openPause();
-          else activateCursor();
-        } else if (document.activeElement?.classList.contains('focusable')) {
-          e.preventDefault();
-          const button = document.activeElement;
-          if (button.disabled) break;
-          if (button.dataset.action) handleAction(button.dataset.action, button);
-          else if (button.dataset.promote) pickPromotion(button.dataset.promote);
-        }
-        break;
-      case 'Escape':
-      case 'Backspace':
-      case 'GoBack':
-      case 'BrowserBack':
-        handleBack();
-        e.preventDefault();
-        break;
+    if (mode === 'study') {
+      root('academy');
+      push('studies');
+      return;
     }
-  });
-  window.addEventListener('resize', fitDisplay);
-  window.addEventListener('popstate', () => {
-    if (!backArmed) return;
+    if (mode === 'line') {
+      restoreDrill();
+      return;
+    }
+    openMenu();
+    return;
+  }
+  if (route === 'promotion') promotion = null;
+  if (route === 'menu') {
     backArmed = false;
-    handleBack();
-    armBackNavigation();
+    history.back();
+    return;
+  }
+  const dest = stack.pop();
+  if (!dest) {
+    root('menu');
+    return;
+  }
+  show(dest.name, dest.focus);
+}
+function dropTo(name) {
+  const i = stack.findLastIndex((s) => s.name === name);
+  stack = i < 0 ? [] : stack.slice(0, i);
+  show(name);
+}
+function openMenu() {
+  push('pause');
+}
+function recordGame() {
+  return route === 'over' || stack.some((s) => s.name === 'over') ? finished : match;
+}
+async function copyGame() {
+  exported = gamePgn(recordGame());
+  const generation = epoch;
+  try {
+    await navigator.clipboard.writeText(exported);
+    if (epoch === generation) message('PGN copied');
+  } catch {
+    if (epoch === generation) {
+      logPage = 0;
+      if (route !== 'pgn') push('pgn');
+      else message('Select the text to copy it');
+    }
+  }
+}
+
+function beginOptions(time = -1, change = false) {
+  const level = change ? match.level : prefs.level;
+  pending = { time, level, change, family: isMaia(level) ? 'maia' : 'stockfish' };
+  push('difficulty', change || rawPrefs ? 'diff-' + level : '');
+}
+function propose(side, level, time) {
+  confirmNext = () => {
+    prefs.playAs = side === 'w' ? 'white' : side === 'b' ? 'black' : 'random';
+    prefs.level = level;
+    if (time >= 0) prefs.timeControl = time;
+    savePrefs();
+    match = new Game(side === 'r' ? (Math.random() < 0.5 ? 'w' : 'b') : side, level);
+    if (time >= 0) match.clock = newClock(time);
+    resumeMatch();
+  };
+  if (match && !match.over && match.history().length) push('replace');
+  else confirmNext();
+}
+function clearSelection() {
+  state.selected = null;
+  target = null;
+  hint = null;
+}
+function resumeMatch() {
+  halt();
+  mode = 'play';
+  drill = null;
+  showCursor = true;
+  clearSelection();
+  evaluation = '';
+  state.game = match.chess;
+  state.human = match.side;
+  state.lastMove = match.history().at(-1);
+  state.cursor = parseSquare(match.side === 'w' ? 'e2' : 'e7');
+  save();
+  root('game');
+}
+function endGame() {
+  halt();
+  finished = match;
+  store(LAST, match.save());
+  const draw = match.result().startsWith('Draw');
+  sfx.play(draw ? 'draw' : match.result().startsWith('You win') ? 'win' : 'lose');
+  match = null;
+  store(SAVE, null);
+  state.game = null;
+  state.lastMove = null;
+  clearSelection();
+  root('over');
+}
+function tick() {
+  if (lastTick === null || !match?.clock?.started) return false;
+  const now = performance.now(),
+    c = match.clock,
+    k = match.chess.turn();
+  const old = formatClock(c[k]);
+  c[k] = Math.max(0, c[k] - (now - lastTick));
+  lastTick = now;
+  if (!c[k]) {
+    match.flagged = k;
+    endGame();
+    return true;
+  }
+  if (old !== formatClock(c[k])) {
+    updateStatus();
+    if (Math.ceil(c[k] / 1000) % 5 === 0) save();
+  }
+  return false;
+}
+function startPlay() {
+  if (!isPlay()) return;
+  if (match.over) {
+    endGame();
+    return;
+  }
+  if (match.clock?.started) {
+    lastTick = performance.now();
+    if (!clockTimer) clockTimer = setInterval(tick, 100);
+  }
+  if (isMaia(match.level) && match.yourTurn) maia.warm();
+  if (!match.yourTurn) reply();
+  else if (prefs.evaluation) analyse(false);
+}
+function commitMove(value) {
+  if (!isPlay() || tick()) return;
+  const g = match,
+    side = g.chess.turn();
+  const m = g.move(value); // chess.js verifies all engine and player moves.
+  if (analyst?.searching) analyst.cancel();
+  epoch++;
+  state.thinking = false;
+  clearSelection();
+  evaluation = '';
+  if (side === g.side) state.cursor = parseSquare(m.to);
+  if (g.clock) {
+    if (side === g.side) g.clock.started = true;
+    if (g.clock.started) g.clock[side] += g.clock.increment;
+  }
+  state.lastMove = m;
+  save();
+  playMoveSound(m);
+  if (g.over) {
+    endGame();
+    return;
+  }
+  refresh();
+  startPlay();
+}
+async function reply() {
+  const id = epoch,
+    g = match,
+    level = g.level;
+  state.thinking = true;
+  updateStatus();
+  const budget = g.clock ? Math.max(80, g.clock[g.chess.turn()] / 30 + g.clock.increment * 0.6) : Infinity;
+  try {
+    const value = isMaia(level)
+      ? await maia.best(g.chess.fen(), SETTINGS[level].elo)
+      : await engine.best(g.initialFen, g.history().map(uci), level, false, budget);
+    if (id !== epoch || g !== match || !isPlay()) return;
+    if (!g.legal().some((m) => uci(m) === value)) throw Error('Invalid engine reply');
+    commitMove(value);
+  } catch {
+    if (id !== epoch || g !== match) return;
+    engine.cancel();
+    maia.reset();
+    engineProblem = (isMaia(level) ? 'Maia-3' : 'Stockfish') + ' could not play. Your move is saved.';
+    push('failure');
+  }
+}
+async function analyse(forHint) {
+  const id = epoch,
+    g = match;
+  if (!isPlay() || !g.yourTurn) return;
+  analyst ??= new Engine();
+  if (analyst.searching) analyst.cancel();
+  if (forHint) {
+    clearSelection();
+    hint = 'Thinking…';
+    refresh();
+  }
+  try {
+    const line = g.history().map(uci);
+    if (forHint) {
+      const value = await analyst.best(g.initialFen, line, 'expert', true, 2000);
+      if (id !== epoch || !isPlay()) return;
+      const m = g.legal().find((m) => uci(m) === value);
+      if (!m) throw Error('No suggestion');
+      hint = `Hint · ${m.from} → ${m.to}${m.promotion ? ' = ' + m.promotion.toUpperCase() : ''}`;
+      select(m.from);
+      target = m.to;
+      state.cursor = parseSquare(m.to);
+      refresh();
+    } else {
+      const result = await analyst.evaluate(g.initialFen, line, 300);
+      if (id !== epoch || !isPlay()) return;
+      evaluation = 'Eval ' + scoreLabel(centipawns(result) * (g.chess.turn() === g.side ? 1 : -1));
+      updateStatus();
+    }
+  } catch (e) {
+    if (id !== epoch || e.name === 'AbortError') return;
+    hint = null;
+    message('Analysis unavailable · try again');
+    updateStatus();
+  }
+}
+async function startReview() {
+  if (route === 'report') back();
+  push('reviewing');
+  const id = epoch;
+  analyst ??= new Engine();
+  review = { index: 0, items: [], better: false };
+  try {
+    const items = await reviewGame(finished, analyst, (i, total) => {
+      if (epoch !== id) throw Error('Cancelled');
+      $('review-step').textContent = `Checking your move ${i} of ${total}`;
+      $('review-meter').max = total;
+      $('review-meter').value = i;
+    });
+    if (id !== epoch) return;
+    if (!items.length) {
+      review.report = 'No move lost ten percentage points of winning chances.';
+      show('report');
+      return;
+    }
+    review.items = items;
+    mode = 'review';
+    drill = null;
+    setReview();
+    show('game');
+  } catch {
+    if (id === epoch) {
+      review.report = 'Analysis interrupted. Your game is saved.';
+      show('report');
+    }
+  }
+}
+function setReview() {
+  const r = review.items[review.index];
+  clearSelection();
+  showCursor = false;
+  state.human = finished.side;
+  state.game = new Chess(review.better ? r.played.before : r.played.after);
+  state.lastMove = review.better ? r.best : r.played;
+  if (review.better) target = r.best.to;
+}
+function setStudy(i) {
+  study = { title: FAMOUS_GAMES[i].name, index: 0, moves: FAMOUS_GAMES[i].moves };
+  mode = 'study';
+  drill = null;
+  clearSelection();
+  showCursor = false;
+  state.game = new Chess();
+  state.human = 'w';
+  state.lastMove = null;
+  root('game');
+}
+function stepBoard(dir) {
+  if (mode === 'review') {
+    const n = review.index * 2 + Number(review.better) + dir;
+    if (n >= review.items.length * 2) {
+      root('over');
+      return;
+    }
+    review.index = Math.max(0, Math.floor(n / 2));
+    review.better = n > 0 && n % 2 === 1;
+    setReview();
+  } else if (mode === 'study' || mode === 'line') {
+    if (study.index === study.moves.length && dir > 0) {
+      back();
+      return;
+    }
+    if (dir > 0) state.lastMove = state.game.move(study.moves[study.index++]);
+    else if (study.index) {
+      study.index--;
+      state.game.undo();
+      state.lastMove = state.game.history({ verbose: true }).at(-1);
+    }
+  }
+  refresh();
+}
+function restoreDrill() {
+  drill = trainer.current;
+  if (!drill) return root('puzzles');
+  halt();
+  mode = 'training';
+  clearSelection();
+  syncDrill();
+  state.cursor = parseSquare(drill.kind === 'knight' ? drill.path.at(-1) : drill.side === 'w' ? 'e2' : 'e7');
+  root('game');
+}
+function syncDrill() {
+  const d = drill;
+  state.game = d.game;
+  state.human = d.side;
+  state.lastMove = d.last;
+  showCursor = !d.status;
+  target = d.kind === 'knight' || (d.status && d.kind === 'coordinates') ? d.goal : null;
+}
+function train(value) {
+  if (drill.status) return;
+  if (value === 'answer') trainer.finish('answer');
+  else trainer.move(value);
+  clearSelection();
+  syncDrill();
+  refresh();
+  if (drill.status === 'solved' && prefs.autoNext && !drill.academy) {
+    autoTimer = setTimeout(() => {
+      if (route === 'game' && mode === 'training') {
+        trainer.next(prefs);
+        restoreDrill();
+      }
+    }, 1400);
+  }
+}
+function solutionLine() {
+  const p = drill.puzzle;
+  const board = new Chess(p.fen);
+  state.lastMove = p.setup ? board.move(asMove(p.setup)) : null;
+  study = { title: 'Solution', index: 0, moves: drill.line.map((m) => asMove(uci(m))) };
+  state.game = board;
+  mode = 'line';
+  clearSelection();
+  showCursor = false;
+  show('game');
+}
+function select(square) {
+  const moves = state.game.moves({ square, verbose: true });
+  if (moves.length) state.selected = { square, moves };
+}
+function play(value) {
+  if (mode === 'training') train(value);
+  else commitMove(value);
+}
+function activate() {
+  if (route !== 'game') return;
+  if (mode === 'study' || mode === 'line' || mode === 'review') {
+    stepBoard(1);
+    return;
+  }
+  if (drill?.status) {
+    trainer.next(prefs);
+    restoreDrill();
+    return;
+  }
+  const sq = cursor();
+  if (drill?.kind === 'knight' && !knightMoves(drill.path.at(-1)).includes(sq)) {
+    refresh();
+    statusEl.textContent = 'Choose a marked knight jump';
+    return;
+  }
+  if (drill?.kind === 'coordinates' || drill?.kind === 'knight') {
+    train(sq);
+    return;
+  }
+  if (state.thinking || state.game.turn() !== state.human) return;
+  if (hint === 'Thinking…') {
+    analyst.cancel();
+    hint = null;
+  }
+  if (state.selected?.square === sq) {
+    clearSelection();
+    refresh();
+    return;
+  }
+  const candidates = state.selected?.moves.filter((m) => m.to === sq) || [];
+  if (candidates.length > 1) {
+    promotion = candidates;
+    push('promotion');
+    return;
+  }
+  if (candidates.length) {
+    play(uci(candidates[0]));
+    return;
+  }
+  const p = state.game.get(sq);
+  if (p?.color === state.human) {
+    clearSelection();
+    select(sq);
+  }
+  refresh();
+}
+function moveCursor(df, dr) {
+  if ((mode === 'study' || mode === 'line' || mode === 'review') && df) {
+    stepBoard(df);
+    return;
+  }
+  const menu = document.querySelector('[data-action=open-pause]');
+  if (document.activeElement === menu) {
+    boardEl.focus();
+    return;
+  }
+  if (!showCursor) {
+    if (dr < 0) menu.focus();
+    else if (!$('actions').hidden) focus($('actions').querySelector('button:enabled'));
+    return;
+  }
+  const mult = isFlipped() ? -1 : 1;
+  const { f, r } = state.cursor;
+  if (dr < 0 && (isFlipped() ? 7 - r : r) === 0) {
+    menu.focus();
+    return;
+  }
+  const clamp = (n) => Math.max(0, Math.min(7, n));
+  $('square-' + cursor())?.classList.remove('cursor');
+  state.cursor = { f: clamp(f + mult * df), r: clamp(r + mult * dr) };
+  $('square-' + cursor())?.classList.add('cursor');
+  boardEl.setAttribute('aria-activedescendant', 'square-' + cursor());
+  updateStatus();
+}
+
+function actionRow(rows) {
+  const el = $('actions');
+  el.hidden = !rows.length;
+  el.innerHTML = rows
+    .map(([id, label]) => `<button class="focusable" data-action="${id}">${label}</button>`)
+    .join('');
+  $('game').classList.toggle('with-actions', !!rows.length);
+}
+function refresh() {
+  if (!state.game) return;
+  const replay = mode === 'review' || mode === 'study' || mode === 'line';
+  const done = mode === 'training' && drill.status;
+  const menu = document.querySelector('[data-action=open-pause]');
+  menu.textContent = replay ? '← Back' : '☰ Menu';
+  if (replay)
+    actionRow([
+      ['step-back', '← Previous'],
+      [
+        'step-next',
+        mode === 'review'
+          ? review.better
+            ? 'Next →'
+            : 'Better move →'
+          : study.index === study.moves.length
+            ? 'Done'
+            : 'Next →',
+      ],
+    ]);
+  else if (done)
+    actionRow([
+      ...(drill.line ? [['line', 'Replay line']] : []),
+      ['next-puzzle', trainer.runOver ? 'New run' : drill.kind === 'daily' ? 'Puzzle Mix →' : 'Next →'],
+    ]);
+  else actionRow([]);
+  renderBoard();
+  updateStatus();
+}
+function updateStatus() {
+  const game = state.game;
+  if (!game) return;
+  const white = game.turn() === 'w';
+  let title,
+    meta,
+    pill,
+    left,
+    right,
+    alert = false;
+  if (mode === 'play') {
+    const g = match,
+      c = g.clock;
+    const side = g.side === 'w' ? 'White' : 'Black';
+    title = c ? `You ${formatClock(c[g.side])}` : isMaia(g.level) ? 'Maia-3' : 'Stockfish 18';
+    meta = c ? `${label(g.level)} · ${TIME_CONTROLS[c.control].label}` : label(g.level);
+    pill = c
+      ? `AI ${formatClock(c[g.side === 'w' ? 'b' : 'w'])} · ${state.thinking ? 'thinking' : 'your turn'}`
+      : state.thinking
+        ? 'Thinking…'
+        : `Your move · ${side}`;
+    left = state.lastMove ? `Last · ${state.lastMove.san}` : `You play ${side}`;
+    const moves = g.history();
+    const opening = !c && moves.length && moves.length <= 12 ? openingName(moves.map((m) => m.san)) : null;
+    if (game.inCheck()) {
+      alert = true;
+      right = g.yourTurn ? 'Check · protect your king' : 'Computer in check';
+    } else
+      right =
+        hint ||
+        (state.selected
+          ? `${state.selected.square} selected · choose a marker`
+          : [opening ? shortOpening(opening) : '', prefs.evaluation ? evaluation : '']
+              .filter(Boolean)
+              .join(' · ') || `${cursor()} · ${PIECE_NAMES[game.get(cursor())?.type] || 'empty'}`);
+    if (c && !c.started && !state.thinking && !state.selected) right = 'Your first move starts the clock';
+  } else if (mode === 'training') {
+    const d = drill,
+      p = trainer.progress;
+    const count =
+      d.kind === 'survival'
+        ? `Solved ${d.won} · Lives ${3 - d.attempts + d.won}`
+        : `Solved ${d.won}/${d.attempts} · Streak ${p.streak}`;
+    title = d.title;
+    meta = d.puzzle ? `#${d.puzzle.id}  ·  ${d.puzzle.rating}` : count;
+    if (d.status) {
+      pill = trainer.runOver
+        ? 'RUN OVER'
+        : d.status === 'solved'
+          ? 'SOLVED!'
+          : d.status === 'answer'
+            ? 'SOLUTION'
+            : 'NOT THE BEST MOVE';
+      left = d.answer;
+      right =
+        d.kind === 'survival'
+          ? `${count} · Best ${p.survival}`
+          : d.kind === 'daily'
+            ? `Daily streak ${dailyStreak(p)}`
+            : (d.puzzle ? `Rating ${d.academy ? p.rating[d.kind] : p.puzzles} · ` : '') +
+              `Streak ${p.streak}`;
+      alert = d.status !== 'solved';
+    } else {
+      pill =
+        d.kind === 'coordinates'
+          ? `Find ${d.goal.toUpperCase()}`
+          : d.kind === 'knight'
+            ? `Reach ${d.goal.toUpperCase()}`
+            : `${d.side === 'w' ? 'White' : 'Black'} to move`;
+      left = d.puzzle
+        ? count
+        : `${cursor()} · ${d.kind === 'knight' ? d.path.length - 1 + ' jumps' : 'Choose square'}`;
+      right = d.puzzle
+        ? `Find the best move · ${d.step / 2 + 1} of ${puzzleMoves(d.puzzle)}`
+        : d.kind === 'knight'
+          ? `Shortest path · ${d.optimal} jumps`
+          : 'Pinch to confirm';
+    }
+  } else if (mode === 'review') {
+    const r = review.items[review.index];
+    title = 'Review';
+    meta = `${review.index + 1} of ${review.items.length}`;
+    pill = review.better ? 'Better move' : severity(r.loss);
+    left =
+      (review.better ? 'Try ' : 'Played ') +
+      state.lastMove.san +
+      ' · ' +
+      state.lastMove.from +
+      ' → ' +
+      state.lastMove.to;
+    right = review.better ? scoreLabel(r.before) : `Winning chance −${Math.round(r.loss * 100)}%`;
+  } else {
+    title = study.title;
+    meta = `Move ${study.index} of ${study.moves.length}`;
+    pill = `${white ? 'White' : 'Black'} to move`;
+    left = state.lastMove ? `Last · ${state.lastMove.san}` : 'Start';
+    right = game.isCheckmate() ? 'Checkmate' : 'Pinch to advance';
+  }
+  $('mode-title').textContent = title;
+  $('game-level').textContent = meta;
+  $('turn-text').textContent = pill;
+  $('turn-pill').classList.toggle('black', !white);
+  $('turn-pill').classList.toggle('thinking', state.thinking);
+  $('last-move').textContent = left;
+  statusEl.textContent = right;
+  statusEl.classList.toggle('alert', alert);
+}
+function handle(action) {
+  if (!action || (performance.now() < guardUntil && action !== 'back')) return;
+  stopAuto();
+  if (action.startsWith('family-')) {
+    pending.family = action.slice(7);
+    show('difficulty', 'diff-' + (pending.family === 'maia' ? 'maia600' : 'beginner'));
+    return;
+  }
+  if (action.startsWith('diff-')) {
+    pending.level = action.slice(5);
+    if (pending.change) {
+      match.level = prefs.level = pending.level;
+      savePrefs();
+      save();
+      dropTo('game');
+    } else push('side', 'side-' + { white: 'w', black: 'b', random: 'r' }[prefs.playAs]);
+    return;
+  }
+  if (action.startsWith('side-')) return propose(action.at(-1), pending.level, pending.time);
+  if (action.startsWith('time-')) return beginOptions(+action.slice(5));
+  if (action.startsWith('offset-')) {
+    prefs.puzzleDifficulty = action.slice(7);
+    savePrefs();
+    back();
+    return;
+  }
+  if (action.startsWith('pieces-') || action.startsWith('board-')) {
+    if (action.startsWith('pieces-')) prefs.set = action.slice(7);
+    else prefs.board = action.slice(6);
+    savePrefs();
+    readyArt();
+    back();
+    return;
+  }
+  if (action.startsWith('promote-')) {
+    const value = uci(promotion.find((m) => m.promotion === action.at(-1)));
+    back();
+    play(value);
+    return;
+  }
+  if (action.startsWith('set-')) {
+    const kind = action.slice(4);
+    if (kind === 'mix' || kind === 'survival' || PUZZLE_THEMES.some((t) => t.id === kind)) {
+      prefs.puzzleSet = kind;
+      savePrefs();
+    }
+    trainer.start(kind, prefs);
+    restoreDrill();
+    return;
+  }
+  if (action.startsWith('study-')) return setStudy(+action.slice(6));
+  switch (action) {
+    case 'back':
+    case 'cancel-resign':
+      back();
+      break;
+    case 'to-menu':
+      root('menu');
+      break;
+    case 'results':
+      root('over');
+      break;
+    case 'play':
+    case 'new-game':
+      beginOptions();
+      break;
+    case 'continue':
+      if (match) resumeMatch();
+      break;
+    case 'retry':
+    case 'resume':
+      dropTo('game');
+      break;
+    case 'open-pause':
+      if (['line', 'study', 'review'].includes(mode)) back();
+      else openMenu();
+      break;
+    case 'resign':
+    case 'how':
+    case 'mode':
+    case 'themes':
+    case 'puzzles':
+    case 'display':
+    case 'sets':
+    case 'boards':
+    case 'academy':
+    case 'studies':
+    case 'offset':
+    case 'blitz':
+      push(action);
+      break;
+    case 'confirm-resign':
+      match.resigned = true;
+      endGame();
+      break;
+    case 'difficulty':
+      beginOptions(match.clock?.control ?? -1, true);
+      break;
+    case 'switch-side':
+      pending = { time: match.clock?.control ?? -1, level: match.level };
+      push('side');
+      break;
+    case 'confirm-new':
+      confirmNext();
+      break;
+    case 'reset':
+      propose(match.side, match.level, match.clock?.control ?? -1);
+      break;
+    case 'rematch':
+      propose(finished.side, finished.level, finished.clock?.control ?? -1);
+      break;
+    case 'hint':
+      if (match.yourTurn && !match.clock) {
+        dropTo('game');
+        analyse(true);
+      }
+      break;
+    case 'undo':
+      if (!match.clock && match.takeback()) {
+        state.lastMove = match.history().at(-1);
+        evaluation = '';
+        clearSelection();
+        save();
+        dropTo('game');
+      }
+      break;
+    case 'log':
+      logPage = 0;
+      push('log');
+      break;
+    case 'prev':
+    case 'next':
+      logPage += action === 'prev' ? -1 : 1;
+      show(route, action);
+      break;
+    case 'copy':
+      copyGame();
+      break;
+    case 'review':
+      startReview();
+      break;
+    case 'step-back':
+    case 'step-next':
+      stepBoard(action === 'step-back' ? -1 : 1);
+      boardEl.focus();
+      break;
+    case 'answer':
+      dropTo('game');
+      train('answer');
+      break;
+    case 'next-puzzle':
+      trainer.next(prefs);
+      restoreDrill();
+      break;
+    case 'line':
+      solutionLine();
+      break;
+    case 'resume-puzzle':
+    case 'resume-drill':
+      if (trainer.resume(action === 'resume-puzzle' ? 'puzzles' : 'academy')) restoreDrill();
+      else message('Start a new puzzle');
+      break;
+    case 'toggle-sound':
+      sfx.setMuted(!sfx.isMuted());
+      show(route, action);
+      break;
+    case 'evaluation':
+    case 'position':
+    case 'markers':
+    case 'toggle-auto':
+      if (action === 'position') prefs.position = prefs.position === 'top' ? 'bottom' : 'top';
+      else {
+        const key = action === 'toggle-auto' ? 'autoNext' : action;
+        prefs[key] = !prefs[key];
+      }
+      savePrefs();
+      show(route, action);
+      break;
+  }
+}
+
+// The display may deliver both an Enter event and a focused-element click.
+function moveFocus(dir) {
+  const container = modal()
+    ? $('pause')
+    : route === 'menu'
+      ? $('menu')
+      : route === 'over'
+        ? $('over')
+        : $('options');
+  const list = [...container.querySelectorAll('button:enabled')];
+  if (!list.length) return;
+  const i = list.indexOf(document.activeElement);
+  // The two-column home and pause grids follow the on-screen direction.
+  // Keep Tab in DOM order and skip disabled actions on timed boards.
+  const current = list[i];
+  if (current?.closest('.home-buttons,.paused .choices') && (dir === 'Down' || dir === 'Up')) {
+    const rect = current.getBoundingClientRect(),
+      direction = dir === 'Down' ? 1 : -1;
+    const next = list
+      .filter((el) => el.closest('.home-buttons,.paused .choices'))
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return { el, y: direction * (r.y - rect.y), x: Math.abs(r.x - rect.x) };
+      })
+      .filter((item) => item.y > 1)
+      .sort((a, b) => a.y - b.y || a.x - b.x)[0];
+    if (next) {
+      focus(next.el);
+      return;
+    }
+  }
+  const step = dir === 'Left' || dir === 'Up' || dir === 'ShiftTab' ? -1 : 1;
+  let n = (i + step + list.length) % list.length;
+  if (['Left', 'Right'].includes(dir) && route === 'difficulty') {
+    const family = dir === 'Left' ? 'stockfish' : 'maia';
+    if (pending.family !== family) handle('family-' + family);
+    return;
+  }
+  if (route === 'difficulty' && dir === 'Up' && i === 3) n = pending.family === 'stockfish' ? 1 : 2;
+  if (route === 'difficulty' && dir === 'Down' && [1, 2].includes(i)) n = 3;
+  focus(list[n]);
+}
+let cancelTap = false;
+document.addEventListener('pointerdown', (e) => {
+  cancelTap = !!autoTimer && boardEl.contains(e.target);
+  stopAuto();
+  if (e.pointerType && (e.clientX || e.clientY)) guardUntil = 0;
+});
+document.addEventListener('click', (e) => {
+  const cancel = cancelTap || !!autoTimer;
+  cancelTap = false;
+  stopAuto();
+  if (cancel && boardEl.contains(e.target)) return;
+  const b = e.target.closest('button');
+  if (b && !b.disabled && !b.closest('.hidden,[inert]')) {
+    handle(b.dataset.action);
+    return;
+  }
+  if (route !== 'game') return;
+  const sq = e.target.closest('.sq');
+  if (sq) state.cursor = parseSquare(sq.dataset.sq);
+  if (sq || e.target === boardEl) {
+    boardEl.focus();
+    activate();
+  }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.altKey || e.metaKey || e.ctrlKey) return;
+  const holding = !!autoTimer;
+  stopAuto();
+  cancelTap = false;
+  const k = e.key;
+  if (holding && ['Enter', ' '].includes(k)) {
+    e.preventDefault();
+    return;
+  }
+  if (k === 'f' || k === 'F') {
+    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+    else
+      $('app')
+        .requestFullscreen?.()
+        .catch(() => {});
+    return;
+  }
+  const onBoard = route === 'game';
+  if (['Escape', 'Backspace', 'BrowserBack', 'GoBack'].includes(k)) {
+    e.preventDefault();
+    if (!e.repeat) back();
+    return;
+  }
+  if (k.startsWith('Arrow') || k === 'Tab') {
+    guardUntil = 0;
+    if (k === 'Tab' && onBoard) return;
+    e.preventDefault();
+    const dir = k === 'Tab' ? (e.shiftKey ? 'ShiftTab' : 'Tab') : k.slice(5);
+    if (!onBoard) moveFocus(dir);
+    else if ($('actions').contains(document.activeElement)) {
+      if (dir === 'Up') boardEl.focus();
+      else
+        focus(
+          document.activeElement === $('actions').firstElementChild
+            ? $('actions').lastElementChild
+            : $('actions').firstElementChild,
+        );
+    } else
+      moveCursor(
+        Number(dir === 'Right') - Number(dir === 'Left'),
+        Number(dir === 'Down') - Number(dir === 'Up'),
+      );
+  } else if (k === 'Enter' || k === ' ') {
+    e.preventDefault();
+    if (e.repeat) return;
+    const b = document.activeElement;
+    if (b.matches('button:enabled')) handle(b.dataset.action);
+    else if (onBoard) activate();
+  }
+});
+window.addEventListener('popstate', () => {
+  if (!backArmed) return;
+  backArmed = false;
+  if (route !== 'menu') {
+    back();
+    armBack();
+  }
+});
+function suspend() {
+  tick();
+  halt();
+  if (match?.clock && mode === 'play' && route === 'game') save();
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) suspend();
+  else if (route === 'game' && mode === 'play') {
+    refresh();
+    startPlay();
+  } else if (route === 'reviewing') back();
+});
+window.addEventListener('pagehide', suspend);
+window.addEventListener('pageshow', (e) => {
+  if (e.persisted && isPlay()) startPlay();
+});
+function fit() {
+  document.documentElement.style.setProperty('--scale', Math.min(1, innerWidth / 600, innerHeight / 600));
+}
+window.addEventListener('resize', fit);
+fit();
+window.render_game_to_text = () =>
+  JSON.stringify({
+    screen: modal() ? 'game' : route,
+    modal: modal() ? route : null,
+    mode,
+    focus: document.activeElement?.dataset.action || document.activeElement?.id,
+    human: state.human,
+    difficulty: ['difficulty', 'side'].includes(route) ? pending.level : match?.level || prefs.level,
+    fen: state.game?.fen() || null,
+    turn: state.game?.turn(),
+    thinking: state.thinking,
+    cursor: cursor(),
+    selected: state.selected?.square || null,
+    legalTargets: state.selected?.moves.map((m) => m.to) || [],
+    lastMove: state.lastMove
+      ? { from: state.lastMove.from, to: state.lastMove.to, san: state.lastMove.san }
+      : null,
+    status: statusEl.textContent,
+    clock: match?.clock,
+    display: prefs,
+    flipped: isFlipped(),
+    training: drill && {
+      id: drill.puzzle?.id,
+      kind: drill.kind,
+      status: drill.status,
+      step: drill.step,
+      goal: drill.goal,
+      path: drill.path,
+      won: drill.won,
+      attempts: drill.attempts,
+      auto: !!autoTimer,
+      rating: trainer.progress.puzzles,
+      streak: trainer.progress.streak,
+    },
+    study: study?.index,
+    review: review && { index: review.index, better: review.better, count: review.items.length },
+    coordinates:
+      'a1 at bottom left before rotation. Screen right and down increase displayed column and row.',
   });
+window.advanceTime = (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+let offlineStatus = 'Offline files need service worker support';
+if ('serviceWorker' in navigator) {
+  offlineStatus = 'Preparing offline play…';
+  navigator.serviceWorker
+    .register('./sw.js')
+    .then(() => navigator.serviceWorker.ready)
+    .then(() => {
+      offlineStatus = 'Ready for offline play';
+    })
+    .catch(() => {
+      offlineStatus = 'Offline storage unavailable on this browser';
+    });
 }
-
-let backArmed = false;
-function armBackNavigation() {
-  if (state.currentScreen === 'menu' || backArmed) return;
-  try { history.pushState({metaChess:true}, '', location.href); backArmed = true; } catch {}
-}
-function handleBack() {
-  if (state.currentScreen !== 'game') { navigateBack(); return; }
-  if (!document.getElementById('confirm-resign').classList.contains('hidden')) { document.getElementById('confirm-resign').classList.add('hidden'); focusFirst(pauseEl); }
-  else if (!promoteEl.classList.contains('hidden')) closePromote();
-  else if (!pauseEl.classList.contains('hidden')) closePause();
-  else if (state.selected) { state.selected = null; renderBoard(); updateStatus(); }
-  else openPause();
-}
-function fitDisplay() {
-  document.documentElement.style.setProperty('--scale',Math.min(1,innerWidth/600,innerHeight/600));
-}
-
-// ==================== INIT ====================
-function init() {
-  collectDom();
-  fitDisplay();
-  document.getElementById('hero-pieces').innerHTML = pieceSvg('n','b') + pieceSvg('k','w') + pieceSvg('p','w');
-  document.querySelectorAll('#side .opt-btn').forEach((button,i) => button.insertAdjacentHTML('afterbegin', `<span class="side-art" aria-hidden="true">${pieceSvg(i===2?'n':'k',i===1?'b':'w')}</span>`));
-  setupEvents();
-  loadData();
-  sfx.armOnFirstGesture(); // browsers require a user gesture to start AudioContext
-  navigateTo('menu', { addToHistory: false });
-  artReady.then(() => { repaintArt(); renderBoard(); });
-  window.render_game_to_text = () => JSON.stringify({
-    screen:state.currentScreen, human:state.human, difficulty:state.difficulty,
-    fen:state.game?.fen() || null, turn:state.game?.turn(), thinking:state.thinking,
-    cursor:squareName(state.cursor.f,state.cursor.r), selected:state.selected?.square || null,
-    legalTargets:state.selected?.moves.map(m=>m.to) || [], lastMove:state.lastMove,
-    modal:!document.getElementById('confirm-resign').classList.contains('hidden')?'resign':!promoteEl.classList.contains('hidden')?'promotion':!pauseEl.classList.contains('hidden')?'pause':null,
-    focus:document.activeElement?.dataset.action || document.activeElement?.id,
-    status:statusEl.textContent, coordinates:'a1 is White lower-left. Black view rotates 180 degrees; arrows follow screen direction.',
-  });
-  // Chess has no per-frame simulation. Advance waits for real worker/timer work.
-  window.advanceTime = ms => new Promise(resolve => setTimeout(resolve,Math.max(0,ms)));
-}
-
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', init);
-} else {
-  init();
-}
+sfx.armOnFirstGesture();
+readyArt();
+const resume = parse(RESUME);
+if (resume === 'play' && match) resumeMatch();
+else if (['puzzles', 'academy'].includes(resume) && trainer.resume(resume)) restoreDrill();
+else root('menu');

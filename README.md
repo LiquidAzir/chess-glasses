@@ -1,39 +1,25 @@
 # Chess for Meta Ray-Ban Display
 
-A full-color chess game for Meta Ray-Ban Display smart glasses and phones, powered by Stockfish. Includes the September 2026 visual and controls overhaul.
+[Open Chess](https://chess-glasses.onrender.com/) on a 600 × 600 Meta Display, a phone or a desktop. Select a piece, then a marked destination. Swipe or press arrows to move, pinch or press Enter to choose. Tap squares on a touchscreen. Back cancels a selection before opening the menu. Moving above the board reaches Menu. F toggles desktop fullscreen.
 
-## Features
+## Play
 
-- Framed timber board, textured cream/teal squares, and original sculpted ivory/blue-steel pieces with visible rims and highlights
-- One cached canvas for the board; twelve small decoded vector sprites; no continuous graphics loop or added runtime library
-- 600×600 layout with safe margins, plus native-size phone menus and a responsive board
-- D-pad and touch controls, legal-move dots, capture rings, selected-piece borders, last-move outlines, and check symbols
-- Castling, en passant, pawn promotion, checkmate / stalemate / threefold / 50-move draw
-- **Stockfish 10 (WASM)** chess engine — five difficulty tiers using UCI Skill Level + movetime + random-blunder probability for believable beginner play
-- Captured-piece tracker on each side of the board
-- Synthesized move / capture / check / mate sound effects with mute toggle
-- Auto-save using the original `mrbd_chess_v1` key and FEN/PGN format; existing saves still load
-- Pause during a computer search, undo a full turn, cancel new-game setup without losing progress, and confirm before resigning
+- New game opens Stockfish 18 Lite or Maia-3. Move right on a Stockfish level to switch to Maia, left to switch back. Stockfish offers eleven strengths from Beginner to Expert. Maia offers twenty human-style ratings from 600 to 2500. Choose White, Black or Random. Menu → Difficulty changes the opponent during play.
+- Bullet Blitz offers 1+0, 1+5, 3+0, 3+5, 5+0 and 5+5. The first human move starts the clock. Menus and hiding the app pause it. Hints and takebacks are disabled in timed games.
+- Hint marks a move for you to confirm. Take back undoes your last turn and the reply. View log shows move pairs. Copy game writes PGN to the clipboard or opens a paged text view.
+- Review game evaluates your decisions using a separate Stockfish worker and compares up to three costly moves with suggested alternatives. Pinch to advance. Left and right step through the positions. Back cancels a running review. Last game reopens your most recent result.
+- Display options saves six boards, four sets of pieces, coordinates, orientation, evaluation and sound. Untimed games show opening names from a book of 2,853 lines.
 
-## Run locally
+## Practice
 
-```sh
-node scripts/serve.cjs
-# open http://127.0.0.1:5201
-```
+Puzzles offers 2,817 Lichess positions in Puzzle Mix, Survival, Daily Puzzle and 27 themes. The difficulty offset applies to Mix and themes. Any checkmate wins. A miss or Show answer ends a streak. A solved board normally advances after 1.4 seconds. Move the cursor to stop it. Replay line steps through the answer. Three misses end Survival. Only the first daily attempt counts.
 
-Use arrows to move, then pinch or Enter to select a piece and a marked destination. A pinch delivered as a click on the focused element is supported. Touch users can tap squares directly. Back/Escape cancels selection first, then opens the game menu. Move up beyond the board's top row to focus Menu and pinch to open it. Promotion can be cancelled with Back. F toggles fullscreen on desktop. The glasses' system gestures can vary; the explicit Menu button is always available.
+Academy offers Coordinates, 1,050 tactics, 547 checkmates, Knight Path and four historic games. Menu → Back to your game returns to the match. Training progress, the active puzzle and the active match are stored separately on the device. The previous mrbd_chess_v1 FEN and PGN saves import automatically. New saves replay the full move list to preserve repetition and castling.
 
-## Verification
+## Local play and verification
 
-`node tests/browser.cjs` runs 61 isolated browser checks and closes its local server afterward. It uses a locally installed Playwright package or the installed Codex web-game skill's Playwright. Install Playwright and its Chromium browser if neither is available. All save fixtures belong to disposable test profiles; no user's local or cloud saves are touched.
+Run `node scripts/serve.cjs` and visit http://127.0.0.1:5201/. No build, server-side engine or account is required. Visit once online and let Controls & help show offline readiness. Offline reload needs a browser that supports service workers and keeps site storage. Both engine files are cached for offline use. Only a Maia game instantiates its inference worker. The static deployment uses the repository root on main. Change the cache name in sw.js with each runtime release.
 
-The checks cover real AI replies, interrupted searches, undo, save/reload, black orientation, castling, en passant, promotion, checkmate, resignation, pinch clicks, browser Back, fullscreen, real mobile emulation at 320/390px, and landscape fitting. Physical glasses testing remains to be performed on the device. See `progress.md` for implementation and review notes.
+With Playwright and Chromium available, `npm test` runs the feature, academy, reference-model and original browser regressions. For the extended browser suites, run the preview with PORT set to 5273 and execute `node tests/display.cjs` and `node tests/matches.cjs`. The former disconnects its test browser after caching the app. The latter drives six matches to completion. Both use disposable browser profiles. CHESS_URL overrides the preview address.
 
-## Hosting
-
-Production: [chess-glasses.onrender.com](https://chess-glasses.onrender.com/). The existing Render Static Site deploys from `main` with no build step and the repository root as its publish directory. Add this URL to the glasses using the Meta AI app's Web apps settings. Existing installations use the same URL and save format.
-
-## License
-
-This project is licensed under [GPL-3.0](LICENSE) because it bundles Stockfish. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for the full list of bundled third-party software (Stockfish, chess.js).
+See [licenses and engine sources](THIRD_PARTY_LICENSES.md). The engine and data are included locally. No remote chess API is used.

@@ -1,59 +1,15 @@
-# Third-Party Licenses
+# Sources and licenses
 
-This project is licensed under [GPL-3.0](./LICENSE). It bundles the following third-party software, each retaining its own license.
+The Meta client is distributed under [GPL version 3](LICENSE). The Chess Compass 0.7.0 modules are adapted under GPL-3.0-or-later. They were converted from TypeScript to JavaScript with local module paths, a native module worker for Maia, a stable Stockfish WASM filename and a Meta PGN site header. Meta-specific rendering, controls, offline caching and training persistence are in the unminified client files. The source for the deployed app is served directly at the same origin.
 
----
+## Engine source and model
 
-## Stockfish (chess engine)
+- [Stockfish.js 18.0.8](https://github.com/nmrugg/stockfish.js/tree/93c994592dcf3b4b21052ab925e9b534df9c0918) is [GPL-3.0](licenses/Stockfish-GPL-3.0.txt). The active runtime uses the unmodified single-threaded Lite JS and WASM in engine/. The WASM file is named worker.wasm for discovery by worker.js. Extract the [exact source](source/stockfish-18.0.8-source.tar.gz), put [nn-9067e33176e8.nnue](source/nn-9067e33176e8.nnue) under its src directory, and use upstream Emscripten 3.1.7 with `node build.js --lite --single-threaded --no-split`. Check [engine hashes](source/ENGINE-SHA256.txt). The legacy stockfish/ directory retains its original notices and is outside the runtime.
+- [Maia-3](https://github.com/CSSLab/maia3/tree/1e13597c42d4858b7cfd7cfdae01e297263364b2) by CSSLab, University of Toronto, uses [AGPL-3.0](licenses/Maia3-AGPL-3.0.txt) for its code and weights. [Upstream source archive](source/maia3-1e13597-source.zip), [forward pass](compass/maia-net.js), [worker](compass/maia-worker.js), [conversion script](source/make-maia.py), [reference generator](source/maia-reference.py) and [reference test](tests/maia-test.js) are included.
+- The 5M model uses [UofTCSSLab/Maia3-5M](https://huggingface.co/UofTCSSLab/Maia3-5M/tree/b6559de2398d7140b985f28fd2c19fb5e47ddabe). To reproduce the row-wise int8 weights use PyTorch and `python source/make-maia.py maia3-5m.pt` with that checkpoint.
 
-Source: https://github.com/nmrugg/stockfish.js
-Vendored as: `stockfish/stockfish.js` and `stockfish/stockfish.wasm`
-License: **GPL-3.0** (full text in `LICENSE` and in `stockfish/Copying.txt`)
+## Rules, positions and studies
 
-Stockfish is the chess engine that powers this app's AI opponent. It is the reason this project as a whole is distributed under GPL-3.0.
-
-```
-Stockfish, a UCI chess playing engine derived from Glaurung 2.1
-Copyright (C) 2004-2024 The Stockfish developers (see AUTHORS file)
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-```
-
-The WebAssembly build is by Nathan Rugg, with contributions sponsored by Chess.com.
-
----
-
-## chess.js
-
-Source: https://github.com/jhlywa/chess.js
-Vendored as: `chess-rules.js`
-License: BSD 2-Clause (GPL-compatible)
-
-```
-Copyright (c) 2023, Jeff Hlywa (jhlywa@gmail.com)
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice,
-   this list of conditions and the following disclaimer.
-2. Redistributions in binary form must reproduce the above copyright notice,
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
-LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-POSSIBILITY OF SUCH DAMAGE.
-```
+- [chess.js 1.4.0](https://github.com/jhlywa/chess.js/tree/v1.4.0) by Jeff Hlywa and contributors is distributed under [BSD-2-Clause](licenses/chess.js-BSD-2-Clause.txt).
+- [Lichess puzzles and opening names](licenses/Lichess-data-CC0.txt) are CC0. Lichess does not endorse this app.
+- Starter puzzles, classic game scores and menu ideas adapted from EvenChess by Dustin Harmon retain its [MIT notice](licenses/EvenChess-MIT.txt).

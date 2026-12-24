@@ -1,0 +1,12 @@
+Chess Compass includes data published by Lichess (https://lichess.org):
+
+- Puzzles selected from the Lichess puzzle database, https://database.lichess.org/#puzzles
+  "Database exports are released under the Creative Commons CC0 license."
+- Opening names from https://github.com/lichess-org/chess-openings
+  "As a collection of facts, this data set is in the public domain. ... Insofar as that
+  qualifies for copyright, the work is released under the CC0 Public Domain Dedication."
+
+CC0 1.0 Universal: https://creativecommons.org/publicdomain/zero/1.0/
+
+No endorsement by Lichess is implied. The puzzle ids shown in the app are the Lichess
+puzzle ids; each puzzle can be opened at https://lichess.org/training/<id>.

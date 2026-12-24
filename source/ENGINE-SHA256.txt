@@ -1,0 +1,4 @@
+d936accc9c81cf877c48098a88638a5bef6df2612d19f0574725f5338ccf6e3c  engine/maia3-5m-int8.bin
+5243fd9b276cab7dfe3ad1d43ab9ead73568fac76468c614242977a210c4a391  engine/stockfish-18-lite-single.js
+a8fbc05ec6920b56d7485826dcb02c5ffd2826bcbf751cf973046f237a9096f1  engine/worker.wasm
+8b18e936f5592fc211e7248131d50ec8d42de7d13980e7edca683a046d4e5d3a  engine/worker.js

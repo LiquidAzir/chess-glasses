@@ -1,176 +1,68 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" id="viewport" content="width=device-width, initial-scale=1">
-  <meta name="mrbd-web-app-capable" content="yes">
-  <title>Chess for Display Glasses</title>
-  <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png?v=icons-20260916">
-  <link rel="icon" type="image/png" sizes="192x192" href="favicon.png?v=icons-20260916">
-  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png?v=icons-20260916">
-  <link rel="manifest" href="manifest.webmanifest?v=icons-20260916">
-  <meta name="description" content="A simple, full-color chess game built for Meta Ray-Ban Display smart glasses.">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" id="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="mrbd-web-app-capable" content="yes" />
+    <title>Chess for Display Glasses</title>
+    <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png?v=icons-20260916" />
+    <link rel="icon" type="image/png" sizes="192x192" href="favicon.png?v=icons-20260916" />
+    <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png?v=icons-20260916" />
+    <link rel="manifest" href="manifest.webmanifest?v=icons-20260916" />
+    <meta
+      name="description"
+      content="Chess, puzzles, study and human-like opponents built for Meta Ray-Ban Display smart glasses."
+    />
 
-
-
-
-  <link rel="stylesheet" href="tabletop.css">
-
-</head>
-<body>
-  <div id="app">
-
-    <!-- ============== MAIN MENU ============== -->
-    <div id="menu" class="screen">
-      <div class="menu-wrap">
-        <div class="menu-eyebrow">THE TABLETOP COLLECTION <span>01 / CHESS · R4</span></div><div class="brand"><div class="brand-copy"><p class="brand-sub">A little focus. A great game.</p><h1 class="brand-title">Your next<br><em>move.</em></h1><p class="brand-caption">CHESS · PLAY THE COMPUTER</p></div><div class="brand-mark" id="hero-pieces" aria-hidden="true"></div></div><div class="menu-list">
-          <button class="menu-btn focusable primary" data-action="play">New game <span aria-hidden="true">↗</span></button>
-          <button class="menu-btn focusable" data-action="continue" id="continue-btn" hidden>Continue game</button>
-          <button class="menu-btn focusable" data-action="how">Controls & help</button>
+    <link rel="stylesheet" href="tabletop.css" />
+    <link rel="stylesheet" href="club.css" />
+  </head>
+  <body>
+    <div id="app">
+      <div id="menu" class="screen hidden"></div>
+      <div id="options" class="screen hidden"></div>
+      <div id="over" class="screen hidden"></div>
+      <div id="game" class="screen hidden">
+        <div class="game-top">
+          <div class="game-brand"><b id="mode-title">Chess</b><span id="game-level">INTERMEDIATE</span></div>
+          <div class="turn-pill" id="turn-pill">
+            <span class="turn-dot" id="turn-dot"></span>
+            <span id="turn-text">White to move</span>
+          </div>
+          <button class="icon-btn focusable" data-action="open-pause" aria-label="Menu">
+            <span class="icon-bars">☰</span> Menu
+          </button>
         </div>
-        <p class="menu-hint">D-pad to move · Pinch to choose · Touch to play</p>
-      </div>
-    </div>
 
-    <!-- ============== DIFFICULTY ============== -->
-    <div id="difficulty" class="screen hidden">
-      <header class="screen-header">
-        <button class="back-btn focusable" data-action="back" aria-label="Back">&#8592;</button>
-        <h2>Choose your challenge</h2>
-      </header>
-      <div class="opt-list opt-list-compact">
-        <button class="opt-btn focusable" data-action="diff-beginner">
-          <div class="opt-row"><div class="opt-title">Beginner</div><div class="opt-elo">LEARNING</div></div>
-          <div class="opt-sub">Knows the moves, often blunders pieces</div>
-        </button>
-        <button class="opt-btn focusable" data-action="diff-casual">
-          <div class="opt-row"><div class="opt-title">Casual</div><div class="opt-elo">RELAXED</div></div>
-          <div class="opt-sub">Plays for fun, occasional missed tactics</div>
-        </button>
-        <button class="opt-btn focusable" data-action="diff-intermediate">
-          <div class="opt-row"><div class="opt-title">Intermediate</div><div class="opt-elo">BALANCED</div></div>
-          <div class="opt-sub">Solid club novice; punishes blunders</div>
-        </button>
-        <button class="opt-btn focusable" data-action="diff-advanced">
-          <div class="opt-row"><div class="opt-title">Advanced</div><div class="opt-elo">TACTICAL</div></div>
-          <div class="opt-sub">Strong club player; sharp tactics</div>
-        </button>
-        <button class="opt-btn focusable" data-action="diff-expert">
-          <div class="opt-row"><div class="opt-title">Expert</div><div class="opt-elo">DEMANDING</div></div>
-          <div class="opt-sub">Tournament strength — challenging</div>
-        </button>
-      </div>
-    </div>
-
-    <!-- ============== SIDE PICK ============== -->
-    <div id="side" class="screen hidden">
-      <header class="screen-header">
-        <button class="back-btn focusable" data-action="back" aria-label="Back">&#8592;</button>
-        <h2>Take your side</h2>
-      </header>
-      <div class="opt-list">
-        <button class="opt-btn focusable" data-action="side-w">
-          <div class="opt-title">White</div>
-          <div class="opt-sub">You move first</div>
-        </button>
-        <button class="opt-btn focusable" data-action="side-b">
-          <div class="opt-title">Black</div>
-          <div class="opt-sub">Computer moves first</div>
-        </button>
-        <button class="opt-btn focusable" data-action="side-r">
-          <div class="opt-title">Random</div>
-          <div class="opt-sub">Coin flip</div>
-        </button>
-      </div>
-    </div>
-
-    <!-- ============== GAME ============== -->
-    <div id="game" class="screen hidden">
-      <div class="game-top"><div class="game-brand">CHESS <span id="game-level">INTERMEDIATE</span></div>
-        <div class="turn-pill" id="turn-pill">
-          <span class="turn-dot" id="turn-dot"></span>
-          <span id="turn-text">White to move</span>
-        </div>
-        <button class="icon-btn focusable" data-action="open-pause" aria-label="Menu">
-          <span class="icon-bars">☰</span> Menu
-        </button>
-      </div>
-
-      <div class="board-wrap">
-        <!-- Captured pieces — color-matched to the strip side.
+        <div class="board-wrap">
+          <!-- Captured pieces — color-matched to the strip side.
              LEFT = white pieces taken (white's losses).
              RIGHT = black pieces taken (black's losses).
              Counts at a glance tell you who's ahead on material. -->
-        <div id="captured-white" class="captured-col" aria-label="White pieces captured"></div>
-        <div id="board" class="board focusable" tabindex="0" role="grid" aria-label="Chess board. Use arrows to move, pinch or Enter to select. Move up beyond the top row to reach Menu."><canvas id="board-art" width="500" height="500" aria-hidden="true"></canvas><div id="board-squares" class="board-squares"></div></div>
-        <div id="captured-black" class="captured-col" aria-label="Black pieces captured"></div>
-      </div>
-
-      <div class="game-bottom">
-        <span id="last-move" class="last-move" aria-label="Last move">&nbsp;</span>
-        <span id="status-text" class="status-text" role="status">&nbsp;</span>
-      </div>
-
-      <!-- Pause / in-game menu modal -->
-      <div id="pause" class="modal hidden" role="dialog" aria-modal="true" aria-label="Game menu">
-        <div class="modal-card">
-          <div class="modal-kicker">TAKE YOUR TIME</div><div class="modal-title">Game paused</div>
-          <button class="menu-btn focusable primary" data-action="resume">Resume</button>
-          <button class="menu-btn focusable" data-action="undo">Undo your turn</button>
-          <button class="menu-btn focusable" data-action="toggle-sound" id="sound-toggle">Sound: On</button>
-          <button class="menu-btn focusable" data-action="new-game">New game</button>
-          <button class="menu-btn focusable" data-action="resign">Resign</button>
-          <button class="menu-btn focusable" data-action="to-menu">Main Menu</button>
-        </div>
-      </div>
-
-      <div id="confirm-resign" class="modal hidden" role="dialog" aria-modal="true" aria-label="Confirm resignation">
-        <div class="modal-card"><div class="modal-kicker">END THIS GAME?</div><div class="modal-title">Resign to the computer?</div><button class="menu-btn focusable primary" data-action="cancel-resign">Keep playing</button><button class="menu-btn focusable" data-action="confirm-resign">Yes, resign</button></div>
-      </div>
-
-      <!-- Pawn promotion picker -->
-      <div id="promote" class="modal hidden" role="dialog" aria-modal="true" aria-label="Choose promotion">
-        <div class="modal-card">
-          <div class="modal-kicker">A PAWN EARNS ITS CROWN</div><div class="modal-title">Choose your piece</div>
-          <div class="promote-row">
-            <button class="promote-btn focusable" data-promote="q" aria-label="Queen"><span class="promote-svg" data-piece="q"></span><span>Queen</span></button>
-            <button class="promote-btn focusable" data-promote="r" aria-label="Rook"><span class="promote-svg" data-piece="r"></span><span>Rook</span></button>
-            <button class="promote-btn focusable" data-promote="b" aria-label="Bishop"><span class="promote-svg" data-piece="b"></span><span>Bishop</span></button>
-            <button class="promote-btn focusable" data-promote="n" aria-label="Knight"><span class="promote-svg" data-piece="n"></span><span>Knight</span></button>
+          <div id="captured-white" class="captured-col" aria-label="White pieces captured"></div>
+          <div
+            id="board"
+            class="board focusable"
+            tabindex="0"
+            role="grid"
+            aria-label="Chess board. Use arrows to move, pinch or Enter to select. Move up beyond the top row to reach Menu."
+          >
+            <canvas id="board-art" width="500" height="500" aria-hidden="true"></canvas>
+            <div id="board-squares" class="board-squares"></div>
           </div>
+          <div id="captured-black" class="captured-col" aria-label="Black pieces captured"></div>
         </div>
-      </div>
-    </div>
 
-    <!-- ============== GAME OVER ============== -->
-    <div id="over" class="screen hidden">
-      <div class="over-wrap">
-        <div class="over-result" id="over-result">Checkmate</div>
-        <div class="over-detail" id="over-detail">White wins</div>
-        <div class="menu-list">
-          <button class="menu-btn focusable primary" data-action="rematch">Play Again</button>
-          <button class="menu-btn focusable" data-action="to-menu">Main Menu</button>
+        <div class="game-bottom">
+          <span id="last-move" class="last-move" aria-label="Last move">&nbsp;</span>
+          <span id="status-text" class="status-text" role="status">&nbsp;</span>
         </div>
+
+        <div id="actions" class="actions" hidden></div>
       </div>
+      <div id="pause" class="modal hidden" role="dialog" aria-modal="true" aria-label="Game options"></div>
+      <div id="notice" role="status" hidden></div>
     </div>
-
-    <!-- ============== HOW TO PLAY ============== -->
-    <div id="how" class="screen hidden">
-      <header class="screen-header">
-        <button class="back-btn focusable" data-action="back" aria-label="Back">&#8592;</button>
-        <h2>How to Play</h2>
-      </header>
-      <div class="how-content">
-        <div class="how-row"><span class="how-key">&#9650;&#9660;&#9664;&#9654;</span><span>Move the cursor square</span></div>
-        <div class="how-row"><span class="how-key">PINCH</span><span>Select your piece, then pinch on a green dot to move</span></div>
-        <div class="how-row"><span class="how-key">BACK</span><span>Cancel a selection. Press again for the game menu.</span></div>
-        <div class="how-row"><span class="how-key">MENU</span><span>Move up past the top row, then pinch. Or tap Menu.</span></div>
-        <div class="how-row how-tip">Dots mark moves; outlined rings mark captures. Gold corners track the last move. F toggles fullscreen on desktop.</div>
-      </div>
-    </div>
-
-  </div>
-
-  <script type="module" src="app.js?v=select-4"></script>
-</body>
+    <script type="module" src="app.js?v=compass-1"></script>
+  </body>
 </html>
