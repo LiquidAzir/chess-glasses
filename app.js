@@ -6,51 +6,81 @@ import { pieceSvg, paintBoard, artReady, repaintArt } from './art.js';
 import { sfx } from './sounds.js';
 import { engine } from './engine.js';
 
-// A Display pinch can arrive as Enter and a separate focused click, even
-// after focus has moved to the next screen. Keep the first action immediate.
+// Keep one non-pointer activation across a Display screen change. Handle
+// both key/click echoes and a second complete press with repeat=false.
 ;(function filterDisplaySelect() {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
   const ua = navigator.userAgent;
-  if (!/Greatwhite|MRBD/i.test(ua) &&
-      !(/Android/i.test(ua) && window.innerWidth === 600 && window.innerHeight === 600)) return;
+  const square = (window.innerWidth === 600 && window.innerHeight === 600) ||
+    (window.screen?.width === 600 && window.screen?.height === 600);
+  const display = /Greatwhite|MRBD|Ray.?Ban Display/i.test(ua) ||
+    (square && !/Windows NT|Macintosh|X11|CrOS/i.test(ua));
+  // Short on-screen diagnostic for setup only. No storage or network traffic.
+  const badge = document.querySelector('.menu-eyebrow span');
+  if (badge) badge.textContent = 'CHESS · R2' + (display ? '' : ' / WEB');
+  let trace = '', traceAt = -Infinity, hideTrace;
+  function showSelect(e, now, duplicate) {
+    if (document.querySelector('#game:not(.hidden)')) return;
+    const kind = e.type === 'click' ? 'C' + e.detail : e.key === ' ' ? 'S' : 'E';
+    const gap = Math.round(now - traceAt);
+    trace = (gap < 700 ? trace + '  +' + gap + ' ' : '') + kind + (duplicate ? '×' : '');
+    traceAt = now;
+    let note = document.getElementById('pinch-feedback');
+    if (!note) {
+      note = document.createElement('div');
+      note.id = 'pinch-feedback';
+      note.style.cssText = 'position:fixed;bottom:10px;left:50%;transform:translateX(-50%);z-index:100;pointer-events:none;white-space:nowrap;font:bold 18px monospace;color:#fcdb95;background:#08161c;padding:3px 10px;border-radius:5px';
+      document.body.appendChild(note);
+    }
+    note.textContent = 'R2  ' + trace.slice(-32);
+    clearTimeout(hideTrace);
+    hideTrace = setTimeout(() => note.remove(), 6000);
+  }
+  if (!display) return;
 
-  // Only merge closely paired non-pointer selects on the glasses. A swipe,
-  // real pointer, or leaving the app starts a fresh interaction.
-  const echoMs = 260;
-  const burstMs = 140;
+  // Use an anchored interval: rejected events never extend it. A separate
+  // directional gesture or physical pointer starts a new action immediately.
+  const burstMs = 380;
   let last = null;
-  function reset() { last = null; }
+  let pointer = false;
+  function reset() { last = null; pointer = false; }
   function select(e) {
     const key = e.type === 'keydown';
-    if ((key && e.key !== 'Enter') || (!key && e.detail !== 0) ||
+    if ((key && e.key !== 'Enter' && e.key !== ' ') ||
         e.altKey || e.ctrlKey || e.metaKey || e.isComposing ||
         e.target?.isContentEditable || e.target?.matches?.('input, textarea, select')) {
       reset();
       return;
     }
-    // A synchronous .click() inside the key handler IS the requested action.
+    // The synchronous .click() inside the key handler IS the requested action.
     if (!key && last?.event.eventPhase) {
       last.handled = true;
       return;
     }
-    // Preserve the browser's native click if the app left Enter to the browser.
+    if (!key && pointer && e.detail > 0) { reset(); return; }
+    pointer = false;
+    // Let a native button's default click complete an unhandled Enter.
     if (!key && last?.event.type === 'keydown' && !last.event.defaultPrevented && !last.handled) reset();
-    const now = e.timeStamp;
-    const paired = last && last.event.type !== e.type;
-    const elapsed = last ? now - (paired ? last.end : last.event.timeStamp) : Infinity;
-    if (e.repeat || (elapsed >= 0 && elapsed < (paired ? echoMs : burstMs))) {
+    const now = performance.now();
+    const elapsed = last ? now - last.start : Infinity;
+    const duplicate = e.repeat || elapsed < burstMs ||
+      (!key && last?.released != null && now - last.released < 260);
+    showSelect(e, now, duplicate);
+    if (duplicate) {
       e.preventDefault();
       e.stopImmediatePropagation();
       return;
     }
-    last = { event: e, end: now, handled: false };
+    last = { event: e, start: now, released: null, handled: false };
   }
   window.addEventListener('keydown', select, true);
   window.addEventListener('click', select, true);
   window.addEventListener('keyup', e => {
-    if (e.key === 'Enter' && last?.event.type === 'keydown') last.end = e.timeStamp;
+    if (last?.event.key === e.key && last.released === null) last.released = performance.now();
   }, true);
-  window.addEventListener('pointerdown', reset, true);
+  window.addEventListener('pointerdown', e => {
+    pointer = !!e.pointerType && (e.clientX !== 0 || e.clientY !== 0);
+  }, true);
   window.addEventListener('blur', reset);
   document.addEventListener('visibilitychange', reset);
 })();
