@@ -1,4 +1,6 @@
 import { pieceSvg as silhouette } from './pieces.js';
+import { extraSets, collectionSvg } from './collection.js';
+import { finishes, surface } from './finishes.js';
 // Original sculpted Staunton artwork. Twelve small sprites are decoded once;
 // the board is painted only when the position/orientation changes, never per frame.
 const forms = {
@@ -26,8 +28,15 @@ export const boards = {
   moss: ['Moss', '#f2efc6', '#c5cc97', '#719269', '#3f654c', '#93ba86'],
   plum: ['Plum', '#ffe1cf', '#d5b6c3', '#855675', '#563955', '#d69ea0'],
   graphite: ['Graphite', '#eee', '#bcbcbc', '#686868', '#363636', '#b3b3b3'],
+  ...finishes,
 };
-export const sets = { carved: 'Carved', classic: 'Classic', copper: 'Copper', arcade: 'Arcade' };
+export const sets = {
+  carved: 'Carved',
+  classic: 'Classic',
+  copper: 'Copper',
+  arcade: 'Arcade',
+  ...extraSets,
+};
 const pixels = {
   p: '00000000 00011000 00111100 00111100 00011000 00111100 00111100 01111110',
   n: '00100100 00111100 01111110 11011110 11101110 00011110 00111110 01111111',
@@ -37,6 +46,7 @@ const pixels = {
   k: '00011000 00111100 00011000 01111110 11111111 01111110 00111100 01111110',
 };
 function artwork(type, color, set) {
+  if (Object.hasOwn(extraSets, set)) return collectionSvg(type, color, set);
   const w = color === 'w';
   if (set === 'carved') return svg(type, color);
   if (set === 'copper')
@@ -122,7 +132,7 @@ let material = '',
   painted = '';
 function texture(name) {
   material = name;
-  const [, a, b, d, e, rim] = boards[name];
+  const [, a, b, d, e, rim, pattern] = boards[name];
   const wood = c.createLinearGradient(0, 0, 500, 500);
   wood.addColorStop(0, rim);
   wood.addColorStop(0.09, '#272326');
@@ -146,9 +156,34 @@ function texture(name) {
       c.fillStyle = light ? '#fff4d017' : '#b2ddd20d';
       if (name === 'walnut' || name === 'club')
         for (let k = 0; k < 8; k++) c.fillRect(x + ((k * 19 + r * 7 + f * 13) % 55), y, 1, 59);
+      surface(c, pattern, x, y, r, f, light);
       c.strokeStyle = '#ffffff17';
       c.strokeRect(x + 0.5, y + 0.5, 58, 58);
     }
+}
+// A preview uses the very same board texture and sprites as the game. Keep
+// it separate from the painted position and never touch the player's FEN.
+const previews = new Map();
+export function previewStrip(board, set) {
+  if (!previews.has(board)) {
+    if (material !== board) texture(board);
+    const strip = document.createElement('canvas');
+    strip.width = 472;
+    strip.height = 118;
+    strip.getContext('2d').drawImage(base, 14, 14, 472, 118, 0, 0, 472, 118);
+    previews.set(board, strip.toDataURL());
+  }
+  const row = ['r', 'n', 'b', 'q', 'k', 'b', 'n', 'p'];
+  const images = ['b', 'w'].map((side) => row.map((t) => pieceSvg(t, side, set)).join('')).join('');
+  return (
+    '<div class="sample" style="background-image:url(' +
+    previews.get(board) +
+    ');border-color:' +
+    boards[board][5] +
+    '" aria-hidden="true">' +
+    images +
+    '</div>'
+  );
 }
 export function paintBoard(canvas, game, flipped, { board, set, markers }) {
   const key = [game.fen(), flipped, board, set, markers].join('/');

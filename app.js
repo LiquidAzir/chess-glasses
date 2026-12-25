@@ -1,6 +1,6 @@
 import { displayHost } from './display.js';
 import { Chess } from './chess-rules.js';
-import { pieceSvg, paintBoard, prepare, repaintArt, boards, sets } from './art.js';
+import { pieceSvg, paintBoard, previewStrip, prepare, repaintArt, boards, sets } from './art.js';
 import { sfx } from './sounds.js';
 import {
   Game,
@@ -450,6 +450,126 @@ function academyView() {
     `Streak ${p.streak}  ·  Best ${p.best}`,
   );
 }
+
+// One suggested pairing for each board. The board and set remain independent.
+const pairings = {
+  club: 'carved',
+  walnut: 'regency',
+  glacier: 'citadel',
+  moss: 'tournament',
+  plum: 'woodcut',
+  graphite: 'classic',
+  rosewood: 'deco',
+  bamboo: 'shogi',
+  espresso: 'medal',
+  birch: 'copper',
+  carrara: 'tournament',
+  jade: 'copper',
+  onyx: 'origami',
+  delft: 'letters',
+  terracotta: 'classic',
+  bazaar: 'glass',
+  midnight: 'arcade',
+  aurora: 'deco',
+  circuit: 'neon',
+  blueprint: 'citadel',
+  sunset: 'origami',
+  reef: 'carved',
+  sakura: 'pebble',
+  honey: 'woodcut',
+};
+const boardIds = Object.keys(boards),
+  setIds = Object.keys(sets);
+const combinations = boardIds.length * setIds.length;
+const galleries = ['boards', 'sets', 'pairings'];
+let sample = null,
+  shuffled;
+function shuffle() {
+  const pick = (ids, avoid) => {
+    const options = ids.filter((id) => !avoid.includes(id));
+    return options[Math.floor(Math.random() * options.length)];
+  };
+  shuffled = {
+    board: pick(boardIds, [prefs.board, shuffled?.board]),
+    set: pick(setIds, [prefs.set, shuffled?.set]),
+  };
+}
+function styleFor(action) {
+  if (action === 'use-shuffle') return shuffled;
+  if (action.startsWith('board-')) return { board: action.slice(6), set: prefs.set };
+  if (action.startsWith('pieces-')) return { board: prefs.board, set: action.slice(7) };
+  if (action.startsWith('pair-')) {
+    const board = action.slice(5);
+    return { board, set: pairings[board] };
+  }
+  return null;
+}
+function preview({ board, set }, position) {
+  const strip = $('style-sample');
+  if (!strip || !boards[board] || !sets[set]) return;
+  sample = { board, set };
+  strip.innerHTML =
+    previewStrip(board, set) +
+    `<div class="sample-label"><strong>${boards[board][0]} · ${sets[set]}</strong><span>${position}</span></div>`;
+}
+function galleryView() {
+  const styles = route === 'pairings',
+    pieces = route === 'sets',
+    random = route === 'shuffle';
+  const heading = styles
+    ? 'Matched styles'
+    : pieces
+      ? 'Choose pieces'
+      : random
+        ? 'Shuffle'
+        : 'Choose a board';
+  const ids = pieces ? setIds : boardIds;
+  const prefix = styles ? 'pair-' : pieces ? 'pieces-' : 'board-';
+  const body = random
+    ? choice('use-shuffle', 'Use this combination', '', arrow) +
+      choice('again', 'Shuffle again', '', '↻') +
+      choice('back', 'Keep current style')
+    : ids
+        .map((id, i) => {
+          const action = prefix + id;
+          const { board, set } = styleFor(action);
+          const active = board === prefs.board && set === prefs.set;
+          const icon = pieces
+            ? ['n', 'b', 'q', 'k'].map((t, i) => pieceSvg(t, i % 2 ? 'b' : 'w', set)).join('')
+            : swatch(board);
+          return choice(
+            action,
+            pieces ? sets[id] : boards[id][0],
+            styles ? sets[set] : '',
+            (active ? '<span class="chosen">✓</span>' : '') + icon,
+            `data-count="${i + 1} / ${ids.length}" aria-pressed="${active}"`,
+          );
+        })
+        .join('');
+  const root = panel(
+    heading,
+    body,
+    random ? 'Preview before saving' : '↑↓ Preview · ↔ Skip 5 · Select to save',
+    'gallery',
+  );
+  const choices = root.querySelector('.choices');
+  choices.insertAdjacentHTML('beforebegin', '<div id="style-sample" aria-live="polite"></div>');
+  if (random) preview(shuffled, '');
+  else {
+    const previewButton = (b) => {
+      const action = b.dataset.action;
+      if (!action?.startsWith(prefix)) return;
+      preview(styleFor(action), b.dataset.count);
+    };
+    choices.addEventListener('focusin', (e) => previewButton(e.target));
+    choices.addEventListener('pointermove', (e) => {
+      if (e.pointerType !== 'mouse') return;
+      const b = e.target.closest('button');
+      if (b && b !== document.activeElement) b.focus({ preventScroll: true });
+    });
+  }
+  return root;
+}
 function swatch(b) {
   const [, a, , d] = boards[b];
   return `<span class="swatch" style="--a:${a};--d:${d}"></span>`;
@@ -459,11 +579,14 @@ function displayView() {
     'Display options',
     choice('boards', 'Board', boards[prefs.board][0], swatch(prefs.board)) +
       choice('sets', 'Pieces', sets[prefs.set], piece('n', 'w') + piece('q', 'b')) +
+      `<div class="tabs style-tools">${choice('pairings', 'Matched styles', '', '')}${choice('shuffle', 'Shuffle', '', '↻')}</div>` +
       choice('markers', 'Coordinates', '', check(prefs.markers)) +
       choice('position', 'Your pieces', '', prefs.position === 'bottom' ? 'Bottom' : 'Top') +
       choice('evaluation', 'Evaluation', 'Full-strength Stockfish', check(prefs.evaluation)) +
       choice('toggle-sound', 'Sound', '', check(!sfx.isMuted())) +
       choice('back', 'Done'),
+    `${boardIds.length} boards · ${setIds.length} piece sets · ${combinations} combinations`,
+    'appearance',
   );
 }
 function pauseView() {
@@ -554,28 +677,10 @@ function drawPage() {
     case 'display':
       return displayView();
     case 'boards':
-      return panel(
-        'Choose a board',
-        Object.keys(boards)
-          .map((b) => choice('board-' + b, boards[b][0], b === prefs.board ? 'Current board' : '', swatch(b)))
-          .join(''),
-      );
     case 'sets':
-      return panel(
-        'Choose pieces',
-        Object.keys(sets)
-          .map((s) =>
-            choice(
-              'pieces-' + s,
-              sets[s],
-              s === prefs.set ? 'Current set' : '',
-              ['p', 'n', 'b', 'r', 'q', 'k'].map((t, i) => pieceSvg(t, i % 2 ? 'b' : 'w', s)).join(''),
-            ),
-          )
-          .join(''),
-        'Preview both sides',
-        'sets',
-      );
+    case 'pairings':
+    case 'shuffle':
+      return galleryView();
     case 'mode':
       return panel(
         'Mode',
@@ -744,6 +849,7 @@ function show(name, focusOn = '') {
   halt();
   $('notice').hidden = true;
   route = name;
+  sample = null;
   for (const id of ['menu', 'options', 'over', 'pause', 'game']) {
     $(id).classList.add('hidden');
     if (id !== 'game') $(id).replaceChildren();
@@ -1386,9 +1492,25 @@ function handle(action) {
     back();
     return;
   }
-  if (action.startsWith('pieces-') || action.startsWith('board-')) {
-    if (action.startsWith('pieces-')) prefs.set = action.slice(7);
-    else prefs.board = action.slice(6);
+  if (galleries.includes(action)) {
+    const chosen =
+      action === 'sets'
+        ? 'pieces-' + prefs.set
+        : action === 'boards'
+          ? 'board-' + prefs.board
+          : 'pair-' + prefs.board;
+    push(action, chosen);
+    return;
+  }
+  if (action === 'shuffle' || action === 'again') {
+    shuffle();
+    if (action === 'shuffle') push('shuffle');
+    else show('shuffle', 'again');
+    return;
+  }
+  const style = styleFor(action);
+  if (style) {
+    Object.assign(prefs, style);
     savePrefs();
     readyArt();
     back();
@@ -1443,8 +1565,6 @@ function handle(action) {
     case 'themes':
     case 'puzzles':
     case 'display':
-    case 'sets':
-    case 'boards':
     case 'academy':
     case 'studies':
     case 'offset':
@@ -1574,6 +1694,10 @@ function moveFocus(dir) {
   }
   const step = dir === 'Left' || dir === 'Up' || dir === 'ShiftTab' ? -1 : 1;
   let n = (i + step + list.length) % list.length;
+  if (galleries.includes(route) && i > 0 && (dir === 'Left' || dir === 'Right')) {
+    // Page through the longer collection without a swipe per entry.
+    n = Math.min(list.length - 1, Math.max(1, i + step * 5));
+  }
   if (['Left', 'Right'].includes(dir) && route === 'difficulty') {
     const family = dir === 'Left' ? 'stockfish' : 'maia';
     if (pending.family !== family) handle('family-' + family);
@@ -1707,6 +1831,7 @@ window.render_game_to_text = () =>
     status: statusEl.textContent,
     clock: match?.clock,
     display: prefs,
+    preview: sample,
     flipped: isFlipped(),
     training: drill && {
       id: drill.puzzle?.id,

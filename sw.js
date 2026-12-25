@@ -1,10 +1,12 @@
 // Keep the previous release usable until the entire offline bundle is ready.
-const cacheName = 'display-chess-20261224-1';
+const cacheName = 'display-chess-20261224-2';
 const files = [
   './',
   'index.html',
-  'app.js?v=compass-1',
+  'app.js?v=styles-2',
   'art.js',
+  'collection.js',
+  'finishes.js',
   'display.js',
   'pieces.js',
   'sounds.js',

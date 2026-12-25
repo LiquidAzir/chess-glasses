@@ -25,3 +25,11 @@ Baseline d948f88 has a 600px canvas, touch, keyboard and Display input filtering
 Imported chess.js 1.4.0, Chess Compass 0.7.0 logic as JS modules, Stockfish and Maia with licenses and tests. Added selectable art, drills, saved training, six clocks, a separate analysis worker, replay, logs, PGN, and offline caching. Verified 317 reference positions, puzzle and opening data, six full browser games and initial 70 browser regressions including the Neural Band trace. The first offline run showed worker URLs lose their hash under a service worker. The unmodified WASM now uses the inferred worker.wasm filename.
 
 Final preflight. Active matches and drills now reopen directly. The offline workflow passed across both AIs, opponent switching, five themed sets, solved and missed puzzles, Survival, Daily, hint and evaluation, background-safe clock logic, flag fall, review cancellation and comparison, clipboard export and text fallback. All 70 browser regression checks passed after the control changes. The app needs an initial online visit to cache the assets. Physical glasses testing remains open.
+
+2026-12-24 · Board and piece expansion
+Original prompt: Add even more different board and piece combinations for a wide variety.
+Baseline ca6e829 includes six board palettes and four sets. Preserve their IDs and saved settings, add original vector pieces and procedurally textured boards, and make combinations easy to preview at 600 px. Keep engine, clocks, match state and practice unchanged.
+
+Added 18 board finishes, 12 locally drawn piece styles, 24 matched combinations and a shuffle preview. The gallery shows both sides, jumps five rows on left/right and saves on selection. The original preferences remain valid. Updated the offline cache to display-chess-20261224-2.
+
+Verified all 384 combinations with the new offline styles suite, including presence of every starting piece, previews, cancellation, persistence, moving after a change and layouts at 320, 390 and 600 px. Inspected the 24 matched previews and played Circuit with Neon via the web game client. All 70 original browser checks, 317 Maia positions, academy, features and offline Display suite passed. Physical glasses remain untested for this release.
